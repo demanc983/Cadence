@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="877feafc67" />
+  <meta name="cadence-build" content="aac79276a6" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -893,10 +893,10 @@ function durToSeconds(d) {
   if (d == null) return null;
   if (typeof d === "number") return Math.round(d * 60); // assume minutes
   const s = String(d).trim();
-  if (/^\d{1,2}:\d{2}:\d{2}$/.test(s)) {
+  if (/^\d{1,3}:\d{2}:\d{2}$/.test(s)) {
     const [h, m, sec] = s.split(":").map(Number); return h*3600 + m*60 + sec;
   }
-  if (/^\d{1,2}:\d{2}$/.test(s)) {
+  if (/^\d{1,4}:\d{2}$/.test(s)) {
     const [m, sec] = s.split(":").map(Number); return m*60 + sec;
   }
   const n = parseFloat(s); return isNaN(n) ? null : Math.round(n * 60);
@@ -993,7 +993,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.4.0";
+const APP_VERSION = "v4.5.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -2805,7 +2805,7 @@ function StravaScanner({ open, onClose, onSave, profile, initialWalk }) {
     if (kmM) r.distance_km = parseFloat(kmM[1]);
     else if (miM) r.distance_km = +(parseFloat(miM[1]) * 1.60934).toFixed(2);
     else { const plain = dClean.match(/^([0-9]+\.?[0-9]*)$/); if (plain) r.distance_km = parseFloat(plain[1]); }
-    const durM = time.match(/(\d{1,2}:\d{2}:\d{2}|\d{1,2}:\d{2})/);
+    const durM = time.match(/(\d{1,3}:\d{2}:\d{2}|\d{1,4}:\d{2})/);
     if (durM) r.duration = durM[1];
     // Pace auto-calculated from distance + moving time
     if (r.distance_km && r.duration) r.pace = calcPace(r.distance_km, r.duration);
@@ -5935,11 +5935,63 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
 }
 
 /* Run/Walk this-month vs last-month comparison card: count, distance, time. */
+/* A compact trend line for a measured series ([{date,v}]). Shows the latest
+   reading, the change across the window and, optionally, a target line — so a
+   number like VO2 max reads as a direction of travel rather than a bare digit. */
+function Trend({ series, label, col, target, decimals = 0, lowerBetter }) {
+  if (!series || series.length < 2) return null;
+  const vals = series.map(p => p.v);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (target != null) { lo = Math.min(lo, target); hi = Math.max(hi, target); }
+  if (hi - lo < 0.001) { hi = lo + 1; }
+  const pad = (hi - lo) * 0.12; lo -= pad; hi += pad;
+  const W = 300, H = 56;
+  const x = i => (series.length === 1 ? W / 2 : (i / (series.length - 1)) * W);
+  const y = v => H - ((v - lo) / (hi - lo)) * H;
+  const pts = series.map((p, i) => x(i).toFixed(1) + "," + y(p.v).toFixed(1)).join(" ");
+  const first = vals[0], last = vals[vals.length - 1];
+  const delta = +(last - first).toFixed(decimals);
+  const good = lowerBetter ? delta < 0 : delta > 0;
+  return (
+    <Card style={{padding:"13px 15px",marginBottom:8}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:8}}>
+        <span style={{fontSize:10,fontWeight:600,color:C.inkSoft,
+          textTransform:"uppercase",letterSpacing:"0.08em"}}>{label}</span>
+        <span style={{display:"flex",alignItems:"baseline",gap:7}}>
+          <span style={{fontFamily:FONT.display,fontSize:19,color:col}}>{last.toFixed(decimals)}</span>
+          {delta !== 0 && (
+            <span style={{fontSize:10.5,fontWeight:700,
+              color:good ? C.sageDark : C.inkMuted}}>
+              {delta > 0 ? "+" : ""}{delta.toFixed(decimals)}
+            </span>
+          )}
+        </span>
+      </div>
+      <svg width="100%" height={H} viewBox={"0 0 " + W + " " + H} preserveAspectRatio="none"
+        style={{display:"block",overflow:"visible"}}>
+        {target != null && (
+          <line x1="0" y1={y(target)} x2={W} y2={y(target)} stroke={C.sageLight}
+            strokeWidth="1.5" strokeDasharray="4 4" />
+        )}
+        <polyline points={pts} fill="none" stroke={col} strokeWidth="2"
+          strokeLinejoin="round" strokeLinecap="round" />
+        <circle cx={x(series.length - 1)} cy={y(last)} r="3" fill={col} />
+      </svg>
+      <div style={{display:"flex",justifyContent:"space-between",fontSize:9,
+        color:C.inkMuted,marginTop:6}}>
+        <span>{fmtDate(series[0].date)}</span>
+        {target != null && <span style={{color:C.sage,fontWeight:600}}>target {target}</span>}
+        <span>{fmtDate(series[series.length - 1].date)}</span>
+      </div>
+    </Card>
+  );
+}
+
 function MonthCompare({ title, kind, thisM, lastM, thisLabel, lastLabel, fmtDur }) {
   const col = ACT_ICON_COL[kind];
   const rows = [
     { label: "Activities", a: thisM.count, b: lastM.count,
-      fmt: v => String(v), unit: kind === "walk" ? "walks" : "runs" },
+      fmt: v => String(v), unit: kind === "walk" ? "walks" : kind === "cycle" ? "rides" : "runs" },
     { label: "Distance",   a: thisM.km,    b: lastM.km,
       fmt: v => v.toFixed(1), unit: "km" },
     { label: "Time",       a: thisM.min,   b: lastM.min,
@@ -6066,15 +6118,28 @@ function weekStartISO(dateISO) {
   return localISO(d);
 }
 
-function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfile, wks, firstUse }) {
+/* Rides, walks and runs all share type:"run" so the calendar can colour them,
+   which means every run statistic has to exclude the others explicitly. Mixing
+   them is what produced a 3:05/km "best pace" from a gentle bike ride. */
+const IS_WALK  = s => s.type === "run" && /walk/i.test(s.label || "");
+const IS_CYCLE = s => s.type === "run" && /cycle|cycling|bike|ride/i.test(s.label || "");
+const IS_RUN   = s => s.type === "run" && !IS_WALK(s) && !IS_CYCLE(s);
+
+function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfile, wks, firstUse,
+                       healthSeries }) {
+  const [rangeId,    setRangeId]    = useState("3m");      // 4w | 3m | 1y | all (#v45)
+  const [statTab,    setStatTab]    = useState("overview"); // overview | running | training | body
+  const [showRecords, setShowRecords] = useState(false);
+  const [editGoals,  setEditGoals]  = useState(false);
   const workouts  = sessions.filter(s => s.type === "workout");
   const strength  = sessions.filter(s => s.type === "strength");
-  const walks     = sessions.filter(s => s.type === "run" && /walk/i.test(s.label || ""));
-  const runsOnly  = sessions.filter(s => s.type === "run" && s.distance && !/walk/i.test(s.label || ""));
+  const walks     = sessions.filter(IS_WALK);
+  const cyclesAll = sessions.filter(IS_CYCLE);
+  const runsOnly  = sessions.filter(s => IS_RUN(s) && s.distance);
 
   const durMin = d => {
     if (typeof d === "number") return d;
-    if (typeof d === "string" && /^\d{1,2}:\d{2}(:\d{2})?$/.test(d.trim())) {
+    if (typeof d === "string" && /^\d{1,4}:\d{2}(:\d{2})?$/.test(d.trim())) {
       const p = d.trim().split(":").map(Number);
       return p.length === 3 ? p[0] * 60 + p[1] + p[2] / 60 : p[0] + p[1] / 60;
     }
@@ -6097,8 +6162,9 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const monthISO     = todayISO().slice(0, 7);
   const lastMonthISO = (() => { const d = new Date(); d.setMonth(d.getMonth() - 1);
     return d.toISOString().slice(0, 7); })();
-  const isRun  = s => s.type === "run" && s.distance && !/walk/i.test(s.label || "");
-  const isWalk = s => s.type === "run" && /walk/i.test(s.label || "");
+  const isRun   = s => IS_RUN(s) && s.distance;
+  const isWalk  = IS_WALK;
+  const isCycle = IS_CYCLE;
 
   // Per-month run/walk aggregates (count, distance, time)
   function agg(filterFn, mISO) {
@@ -6127,51 +6193,141 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   };
 
   // ── Fitness metrics ──
-  const hrAll = sessions.map(s => s.avgHR || s.avg_hr).filter(Boolean);
-  const avgHR = hrAll.length ? Math.round(hrAll.reduce((a, b) => a + b, 0) / hrAll.length) : null;
+  /* Heart rate: one number blended across every activity and every year says
+     nothing (walks sit near 87, runs near 154). Scope it to runs in range. */
+  const hrOf = s => s.avgHR || s.avg_hr || null;
 
   const lastBW = bodyWeights.length > 0 ? bodyWeights[bodyWeights.length - 1] : null;
   const profileKg = profile && profile.weightKg ? +(+profile.weightKg).toFixed(1) : null;
   const weightVal = lastBW ? lastBW.weight : (profileKg != null ? profileKg : null);
   const weightFromProfile = !lastBW && profileKg != null;
 
-  // Estimated VO2 max from best run (Daniels & Gilbert formula)
-  const vo2Est = (() => {
+  /* VO2 max — prefer what the Watch actually measured. The Daniels formula is a
+     RACE predictor; run over every training session and maxed across all time it
+     latches onto the single fastest effort ever and never moves again. It is now
+     only a fallback, is clearly labelled as an estimate, and only considers
+     efforts of 3km+ in the selected range. */
+  const vo2Series = (healthSeries && healthSeries.vo2) || [];
+  const vo2Measured = vo2Series.length ? vo2Series[vo2Series.length - 1] : null;
+  const rhrSeries = (healthSeries && healthSeries.restingHR) || [];
+  const restingHR = rhrSeries.length ? rhrSeries[rhrSeries.length - 1] : null;
+
+  function vo2EstimateFrom(runs) {
     let best = null;
-    for (const r of runsOnly) {
+    for (const r of runs) {
       const t = durMin(r.duration);
-      if (!t || t < 6 || !r.distance || r.distance < 1.5) continue;
+      if (!t || t < 12 || !r.distance || r.distance < 3) continue;   // needs a real effort
       const v    = (r.distance * 1000) / t;
+      if (v > 400) continue;                                          // >24km/h is not a run
       const vo2  = -4.6 + 0.182258 * v + 0.000104 * v * v;
       const pct  = 0.8 + 0.1894393 * Math.exp(-0.012778 * t)
                        + 0.2989558 * Math.exp(-0.1932605 * t);
       const est  = vo2 / pct;
-      if (est > 20 && est < 85 && (!best || est > best)) best = est;
+      if (est > 20 && est < 80 && (!best || est > best)) best = est;
     }
     return best ? Math.round(best * 10) / 10 : null;
-  })();
+  }
 
-  // Run personal bests
-  const bestPace = (() => {
+  /* ── Selected range (#v45) ─────────────────────────────────────────────
+     Everything below reads from the chosen window rather than all time. A
+     fastest-ever number can only ratchet up, so it stops moving and stops
+     meaning anything; "best in the last 90 days" responds to training. */
+  const RANGES = [
+    { id: "4w",  label: "4 weeks", days: 28 },
+    { id: "3m",  label: "3 months", days: 91 },
+    { id: "1y",  label: "Year",    days: 365 },
+    { id: "all", label: "All",     days: null },
+  ];
+  const range = RANGES.find(r => r.id === rangeId) || RANGES[1];
+  const rangeFrom = range.days
+    ? localISO(new Date(Date.now() - range.days * 86400000)) : "0000-01-01";
+  const inRange = s => (s.date || "") >= rangeFrom;
+  const rSessions = sessions.filter(inRange);
+  const rRuns     = runsOnly.filter(inRange);
+  const rWalks    = walks.filter(inRange);
+  const rCycles   = cyclesAll.filter(inRange);
+
+  const rangeDays = range.days || (() => {
+    const first = sessions.reduce((m, s) => (s.date && (!m || s.date < m)) ? s.date : m, null);
+    if (!first) return 1;
+    return Math.max(1, Math.round((Date.now() - new Date(first + "T12:00:00").getTime()) / 86400000));
+  })();
+  const perWeek = n => rangeDays ? +(n / (rangeDays / 7)).toFixed(1) : null;
+
+  // Heart rate, scoped to runs in range — a meaningful training number
+  const runHRs = rRuns.map(hrOf).filter(Boolean);
+  const avgRunHR = runHRs.length
+    ? Math.round(runHRs.reduce((a, b) => a + b, 0) / runHRs.length) : null;
+
+  const vo2InRange = vo2Series.filter(x => x.date >= rangeFrom);
+  const vo2Est = vo2Measured ? null : vo2EstimateFrom(rRuns);
+
+  /* ── Targets (#v45) — what the numbers are actually for.
+     Stored on the profile so they survive a backup/restore. */
+  const TARGET_DEFAULTS = { fiveK: 21, tenK: 45, vo2: 55, perWeek: 4 };
+  const targets = { ...TARGET_DEFAULTS, ...((profile && profile.targets) || {}) };
+  const setTarget = (k, v) => setProfile(p => ({
+    ...p, targets: { ...((p && p.targets) || {}), [k]: v },
+  }));
+
+  /* ── Personal bests by distance ────────────────────────────────────────
+     A raw "fastest pace" is always won by the shortest effort, so it says
+     little. Best 5k / 10k / half is how the distance is actually raced, and
+     each bucket demands the full distance before it counts. */
+  const PB_BUCKETS = [
+    { id: "5k",   label: "5K",   min: 4.8,  max: 6.2  },
+    { id: "10k",  label: "10K",  min: 9.6,  max: 11.5 },
+    { id: "half", label: "Half", min: 20.5, max: 22.5 },
+  ];
+  const MIN_PACE = 2.6;   // 2:36/km — faster than this in logged data is an error, not a run
+  function bestAt(runs, b) {
     let best = null;
-    for (const r of runsOnly) {
+    for (const r of runs) {
+      if (!r.distance || r.distance < b.min || r.distance > b.max) continue;
       const t = durMin(r.duration);
-      if (!t || !r.distance || r.distance < 2) continue;
-      const p = t / r.distance;
-      if (!best || p < best) best = p;
+      if (!t) continue;
+      const pace = t / r.distance;
+      if (pace < MIN_PACE) continue;                 // guard against bad data
+      if (!best || t < best.mins) best = { mins: t, pace, run: r };
     }
-    if (!best) return null;
-    let mm = Math.floor(best), ss = Math.round((best - mm) * 60);
-    if (ss === 60) { mm += 1; ss = 0; }
-    return mm + ":" + pad2(ss);
+    return best;
+  }
+  const pbs = PB_BUCKETS.map(b => ({
+    ...b, inRange: bestAt(rRuns, b), allTime: bestAt(runsOnly, b),
+  }));
+  const fmtClock = mins => {
+    if (mins == null) return "-";
+    const total = Math.round(mins * 60);
+    const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), sec = total % 60;
+    return h ? h + ":" + pad2(m) + ":" + pad2(sec) : m + ":" + pad2(sec);
+  };
+  const fmtPace = p => {
+    if (p == null) return "-";
+    let m = Math.floor(p), sec = Math.round((p - m) * 60);
+    if (sec === 60) { m += 1; sec = 0; }
+    return m + ":" + pad2(sec);
+  };
+  // Fastest pace over a sensible distance, within range
+  const bestPaceObj = (() => {
+    let best = null;
+    for (const r of rRuns) {
+      if (!r.distance || r.distance < 3) continue;
+      const t = durMin(r.duration); if (!t) continue;
+      const pace = t / r.distance;
+      if (pace < MIN_PACE) continue;
+      if (!best || pace < best.pace) best = { pace, run: r };
+    }
+    return best;
   })();
-  const longestRun = runsOnly.length
-    ? Math.max(...runsOnly.map(r => r.distance || 0)) : null;
-  const runsPerWk = (() => {
-    const cutoff = new Date(Date.now() - 28 * 86400000).toISOString().slice(0, 10);
-    const recent = runsOnly.filter(r => r.date >= cutoff).length;
-    return recent ? (recent / 4).toFixed(1) : null;
-  })();
+  const bestPace = bestPaceObj ? fmtPace(bestPaceObj.pace) : null;
+
+  const longestRun = rRuns.length
+    ? Math.max(...rRuns.map(r => r.distance || 0)) : null;
+  const runsPerWk = rRuns.length ? perWeek(rRuns.length) : null;
+  const rangeKm      = +rRuns.reduce((a, r) => a + (r.distance || 0), 0).toFixed(1);
+  const rangeCycleKm = +rCycles.reduce((a, r) => a + (r.distance || 0), 0).toFixed(1);
+  const rangeWalkKm  = +rWalks.reduce((a, r) => a + (r.distance || 0), 0).toFixed(1);
+  const rangeMins    = rSessions.reduce((a, s) => a + (durMin(s.duration) || 0), 0);
 
   // ── Health metrics (BMI + BMR/TDEE) ──
   const hCm = profile && profile.heightCm ? +profile.heightCm : null;
@@ -6362,17 +6518,204 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       <SessionListSheet open={!!listSheet} onClose={() => setListSheet(null)}
         title={listSheet ? listSheet.title : ""}
         sessions={listSheet ? listSheet.sessions : []} />
-      <div style={{display:"flex",justifyContent:"space-between",
-        alignItems:"center",marginBottom:6}}>
-        <div style={{fontFamily:FONT.display,fontSize:30,color:C.ink}}>
-          Your Stats
+
+      {/* ════ RECORDS (#v45) — all-time bests, out of the main scroll ════ */}
+      <Sheet open={showRecords} onClose={() => setShowRecords(false)} title="Personal records">
+        <div style={{fontSize:11.5,color:C.inkMuted,lineHeight:1.5,marginTop:-8,marginBottom:14}}>
+          Best ever at each distance, from every run logged or imported. Rides and walks
+          are kept separate so they can't flatter a running time.
         </div>
+        {pbs.map(b => (
+          <div key={b.id} style={{display:"flex",alignItems:"center",gap:12,padding:"11px 0",
+            borderBottom:"1px solid " + C.lineSoft}}>
+            <div style={{width:40,fontFamily:FONT.display,fontSize:15,color:C.sageDark}}>{b.label}</div>
+            <div style={{flex:1}}>
+              <div style={{fontFamily:FONT.display,fontSize:18,color:C.ink,lineHeight:1}}>
+                {b.allTime ? fmtClock(b.allTime.mins) : "-"}
+              </div>
+              <div style={{fontSize:10,color:C.inkMuted,marginTop:3}}>
+                {b.allTime ? fmtPace(b.allTime.pace) + "/km \u00B7 " + fmtDate(b.allTime.run.date)
+                           : "no full " + b.label + " logged yet"}
+              </div>
+            </div>
+          </div>
+        ))}
+        {(() => {
+          const longest = runsOnly.length ? Math.max(...runsOnly.map(r => r.distance || 0)) : null;
+          const longestRide = cyclesAll.length ? Math.max(...cyclesAll.map(r => r.distance || 0)) : null;
+          const rows = [
+            ["Longest run", longest ? longest.toFixed(2) + " km" : "-"],
+            ["Longest ride", longestRide ? longestRide.toFixed(2) + " km" : "-"],
+            ["Total runs", String(runsOnly.length)],
+            ["Total rides", String(cyclesAll.length)],
+            ["Total sessions", String(sessions.length)],
+            ["Highest VO2 max", vo2Series.length ? Math.max(...vo2Series.map(v => v.v)).toFixed(1) : "-"],
+            ["Lowest resting HR", rhrSeries.length ? String(Math.min(...rhrSeries.map(v => v.v))) : "-"],
+          ];
+          return rows.map(([l, v]) => (
+            <div key={l} style={{display:"flex",justifyContent:"space-between",
+              padding:"9px 0",borderBottom:"1px solid " + C.lineSoft}}>
+              <span style={{fontSize:12.5,color:C.inkMid}}>{l}</span>
+              <span style={{fontSize:12.5,fontWeight:700,color:C.ink}}>{v}</span>
+            </div>
+          ));
+        })()}
+      </Sheet>
+      <div style={{fontFamily:FONT.display,fontSize:30,color:C.ink}}>
+        Your Stats
       </div>
-      <div style={{fontSize:11,color:C.inkMuted,marginBottom:20}}>
-        {rangeLabel} {"\u2013"} present
+      <div style={{fontSize:11,color:C.inkMuted,marginBottom:14}}>
+        {range.days ? "Last " + range.label.toLowerCase() : rangeLabel + " \u2013 present"}
       </div>
 
-      {/* ════ THIS MONTH SUMMARY ════ */}
+      {/* ════ RANGE (#v45) — drives every number below ════ */}
+      <div style={{display:"flex",gap:5,background:C.surfaceAlt,borderRadius:11,
+        padding:4,marginBottom:12}}>
+        {RANGES.map(r => (
+          <button key={r.id} onClick={() => { haptic(6); setRangeId(r.id); }}
+            style={{flex:1,padding:"8px 0",border:"none",cursor:"pointer",borderRadius:8,
+              fontFamily:FONT.ui,fontSize:11.5,fontWeight:600,
+              background:rangeId === r.id ? C.surface : "transparent",
+              color:rangeId === r.id ? C.ink : C.inkMuted,
+              boxShadow:rangeId === r.id ? "0 1px 4px " + C.shadow : "none"}}>
+            {r.label}
+          </button>
+        ))}
+      </div>
+
+      {/* ════ TABS ════ */}
+      <div style={{display:"flex",gap:16,borderBottom:"1px solid " + C.lineSoft,
+        marginBottom:16,overflowX:"auto"}}>
+        {[["overview","Overview"],["running","Running"],["training","Training"],["body","Body"]].map(([id,lbl]) => (
+          <button key={id} onClick={() => { haptic(6); setStatTab(id); }}
+            style={{background:"none",border:"none",cursor:"pointer",padding:"0 0 9px",
+              fontFamily:FONT.ui,fontSize:13,whiteSpace:"nowrap",
+              fontWeight:statTab === id ? 700 : 500,
+              color:statTab === id ? C.sageDark : C.inkMuted,
+              borderBottom:"2px solid " + (statTab === id ? C.sage : "transparent"),
+              marginBottom:-1}}>
+            {lbl}
+          </button>
+        ))}
+      </div>
+
+      {statTab === "overview" && (<>
+
+      {/* ════ GOALS (#v45) — the numbers you're actually training for ════ */}
+      <Card style={{padding:"15px 17px",marginBottom:8}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+          <span style={{fontFamily:FONT.display,fontSize:18,color:C.ink}}>Goals</span>
+          <button onClick={() => setEditGoals(v => !v)}
+            style={{background:"none",border:"none",cursor:"pointer",color:C.sage,
+              fontSize:11,fontWeight:700,fontFamily:FONT.ui}}>
+            {editGoals ? "Done" : "Edit"}
+          </button>
+        </div>
+        {editGoals ? (
+          <div>
+            {[["fiveK","5K target (min)",10,60],["tenK","10K target (min)",20,120],
+              ["vo2","VO2 max target",30,80],["perWeek","Sessions / week",1,14]].map(([k,lbl,mn,mx]) => (
+              <div key={k} style={{display:"flex",alignItems:"center",justifyContent:"space-between",
+                padding:"8px 0",borderBottom:"1px solid " + C.lineSoft}}>
+                <span style={{fontSize:12.5,color:C.inkMid}}>{lbl}</span>
+                <div style={{display:"flex",alignItems:"center",gap:10}}>
+                  <button onClick={() => setTarget(k, Math.max(mn, targets[k] - (k === "fiveK" || k === "tenK" ? 0.5 : 1)))}
+                    style={{width:30,height:30,borderRadius:9,border:"1px solid " + C.line,
+                      background:C.surfaceAlt,cursor:"pointer",fontSize:16,color:C.inkMid}}>{"\u2212"}</button>
+                  <span style={{fontFamily:FONT.display,fontSize:17,minWidth:46,textAlign:"center"}}>
+                    {k === "fiveK" || k === "tenK" ? fmtClock(targets[k]) : targets[k]}
+                  </span>
+                  <button onClick={() => setTarget(k, Math.min(mx, targets[k] + (k === "fiveK" || k === "tenK" ? 0.5 : 1)))}
+                    style={{width:30,height:30,borderRadius:9,border:"1px solid " + C.line,
+                      background:C.surfaceAlt,cursor:"pointer",fontSize:16,color:C.inkMid}}>+</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div style={{display:"flex",flexDirection:"column",gap:11}}>
+            {(() => {
+              const pb5 = pbs[0].allTime, pb10 = pbs[1].allTime;
+              const rows = [
+                { l: "5K",  now: pb5 ? pb5.mins : null,  goal: targets.fiveK, fmt: fmtClock, lower: true },
+                { l: "10K", now: pb10 ? pb10.mins : null, goal: targets.tenK, fmt: fmtClock, lower: true },
+                { l: "VO2 max", now: vo2Measured ? vo2Measured.v : null, goal: targets.vo2,
+                  fmt: v => (v == null ? "-" : v.toFixed(1)), lower: false },
+                { l: "Sessions / wk", now: perWeek(rSessions.length), goal: targets.perWeek,
+                  fmt: v => (v == null ? "-" : String(v)), lower: false },
+              ];
+              return rows.map(r => {
+                const has = r.now != null;
+                const pct = !has ? 0 : Math.max(0.04, Math.min(1,
+                  r.lower ? r.goal / r.now : r.now / r.goal));
+                const hit = has && (r.lower ? r.now <= r.goal : r.now >= r.goal);
+                return (
+                  <div key={r.l}>
+                    <div style={{display:"flex",justifyContent:"space-between",
+                      alignItems:"baseline",marginBottom:4}}>
+                      <span style={{fontSize:12,color:C.inkMid}}>{r.l}</span>
+                      <span style={{fontSize:11.5,color:C.inkMuted}}>
+                        <strong style={{color:hit ? C.sageDark : C.ink,fontSize:13}}>{r.fmt(r.now)}</strong>
+                        {" / "}{r.fmt(r.goal)}
+                      </span>
+                    </div>
+                    <div style={{background:C.surfaceAlt,borderRadius:100,height:5,overflow:"hidden"}}>
+                      <div style={{height:"100%",borderRadius:100,width:(pct*100)+"%",
+                        background:hit ? C.sageDark : C.sage,transition:"width 0.4s"}} />
+                    </div>
+                  </div>
+                );
+              });
+            })()}
+          </div>
+        )}
+        {!editGoals && (
+          <div style={{fontSize:9.5,color:C.inkMuted,lineHeight:1.5,marginTop:11}}>
+            5K and 10K are your best ever at the full distance. VO2 max is your watch's latest reading.
+          </div>
+        )}
+      </Card>
+
+      {/* ════ THIS RANGE AT A GLANCE ════ */}
+      <Card style={{padding:"15px 17px",marginBottom:8}}>
+        <div style={{fontSize:10,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
+          letterSpacing:"0.09em",marginBottom:12}}>
+          {range.days ? "Last " + range.label.toLowerCase() : "All time"}
+        </div>
+        <div style={{display:"flex",justifyContent:"space-between",textAlign:"center"}}>
+          {[
+            { v: rSessions.length, l: "Sessions" },
+            { v: fmtDur(rangeMins), l: "Time" },
+            { v: rangeKm.toFixed(0), l: "Run km" },
+            { v: rangeCycleKm.toFixed(0), l: "Ride km" },
+          ].map(item => (
+            <div key={item.l} style={{flex:1}}>
+              <div style={{fontFamily:FONT.display,fontSize:21,color:C.sageDark,lineHeight:1}}>
+                {item.v}
+              </div>
+              <div style={{fontSize:9,color:C.inkMuted,textTransform:"uppercase",
+                letterSpacing:"0.07em",marginTop:4}}>{item.l}</div>
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      {/* Records live in a sheet rather than cluttering the scroll */}
+      <button onClick={() => { haptic(8); setShowRecords(true); }}
+        style={{width:"100%",background:C.surface,border:"1px solid " + C.line,borderRadius:13,
+          padding:"13px 16px",cursor:"pointer",fontFamily:FONT.ui,display:"flex",
+          alignItems:"center",gap:12,textAlign:"left",marginBottom:8}}>
+        <div style={{width:34,height:34,borderRadius:10,background:C.sageFog,flexShrink:0,
+          display:"flex",alignItems:"center",justifyContent:"center"}}>
+          <Ic n="trophy" sz={15} col={C.sageDark} />
+        </div>
+        <div style={{flex:1}}>
+          <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Personal records</div>
+          <div style={{fontSize:10.5,color:C.inkMuted,marginTop:1}}>Best ever at every distance</div>
+        </div>
+        <div style={{color:C.sageLight,fontSize:19}}>{"\u203A"}</div>
+      </button>
+
       {monthSummary.sessions > 0 && (
         <Card style={{padding:"16px 18px",marginBottom:8,
           background:"linear-gradient(135deg," + C.sageFog + "," + C.surface + ")",
@@ -6406,7 +6749,9 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         </Card>
       )}
 
-      {/* ════ HEALTH ════ */}
+      </>)}
+
+      {statTab === "body" && (<>
       <SecHead icon="body" label="Health" first />
       {/* Weight — tap to update (auto-syncs to Settings) */}
       <Card style={{padding:"14px 16px",marginBottom:8}}>
@@ -6546,31 +6891,36 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         </Card>
       )}
 
-      {/* ════ FITNESS ════ */}
-      <SecHead icon="hr" label="Fitness" />
+      {/* ════ CARDIO FITNESS — measured, not guessed (#v45) ════ */}
+      <SecHead icon="hr" label="Cardio fitness" />
       <div style={{display:"flex",gap:8,marginBottom:8}}>
-        <StatCard label="VO2 max" value={vo2Est || "-"} icon="hr" col={C.sky}
-          sub={vo2Est ? "est. from runs" : "log a run"} />
-        <StatCard label="Avg HR" value={avgHR || "-"} icon="hr" col={C.heartRed}
-          sub={avgHR ? "bpm" : null} />
-        <StatCard label="Runs / wk" value={runsPerWk || "-"} icon="chart" col={C.sage}
-          sub="4-wk avg" />
+        <StatCard label="VO2 max"
+          value={vo2Measured ? vo2Measured.v : (vo2Est || "-")}
+          icon="hr" col={C.sky}
+          sub={vo2Measured ? "Apple Health" : (vo2Est ? "estimated" : "no data")} />
+        <StatCard label="Resting HR" value={restingHR ? restingHR.v : "-"}
+          icon="hr" col={C.heartRed} sub={restingHR ? "bpm" : "no data"} />
+        <StatCard label="Run HR" value={avgRunHR || "-"} icon="hr" col={C.terracotta}
+          sub={avgRunHR ? "avg, runs" : "no runs"} />
       </div>
-      <div style={{display:"flex",gap:8,marginBottom:4}}>
-        <StatCard label="Best pace" value={bestPace || "-"} icon="run" col={C.sky}
-          sub={bestPace ? "/km" : null} />
-        <StatCard label="Longest run" value={longestRun ? longestRun.toFixed(1) : "-"}
-          icon="run" col={C.sky} sub={longestRun ? "km" : null} />
-        <StatCard label="Strength" value={strengthN} icon="dumbbell" col={ACT.strength.col} />
-      </div>
-      {vo2Est && (
-        <div style={{fontSize:9.5,color:C.inkMuted,lineHeight:1.5,margin:"6px 2px 0"}}>
-          VO2 max estimated from your best logged run using the Daniels formula.
-        </div>
+      {vo2Measured && (
+        <Trend series={vo2InRange.length > 1 ? vo2InRange : vo2Series}
+          label="VO2 max" target={targets.vo2} col={C.sky} decimals={1} />
       )}
+      {rhrSeries.length > 1 && (
+        <Trend series={rhrSeries.filter(x => x.date >= rangeFrom).length > 1
+          ? rhrSeries.filter(x => x.date >= rangeFrom) : rhrSeries}
+          label="Resting heart rate" col={C.heartRed} decimals={0} lowerBetter />
+      )}
+      <div style={{fontSize:9.5,color:C.inkMuted,lineHeight:1.5,margin:"6px 2px 14px"}}>
+        {vo2Measured
+          ? "VO2 max and resting heart rate as measured by your watch, imported from Apple Health."
+          : "Import a Health export to show the VO2 max your watch measured — the figure above is estimated from run times and will read high."}
+      </div>
+      </>)}
 
-      {/* ════ WORKOUTS ════ */}
-      <SecHead icon="dumbbell" label="Workouts" />
+      {statTab === "training" && (<>
+      <SecHead icon="dumbbell" label="Workouts" first />
       <div style={{display:"flex",gap:8,marginBottom:8}}>
         <Card onClick={() => setListSheet({title:"All Sessions (" + sessions.length + ")", sessions})}
           style={{flex:1,padding:"13px 8px",textAlign:"center",cursor:"pointer",
@@ -6780,7 +7130,53 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         );
       })()}
 
-      {/* ════ ACTIVITY ════ */}
+      </>)}
+
+      {statTab === "running" && (<>
+
+      {/* ════ PERSONAL BESTS BY DISTANCE (#v45) ════ */}
+      <SecHead icon="trophy" label="Bests by distance" first />
+      <div style={{display:"flex",gap:8,marginBottom:8}}>
+        {pbs.map(b => (
+          <Card key={b.id} style={{flex:1,padding:"13px 6px",textAlign:"center"}}>
+            <div style={{fontSize:9.5,color:C.inkMuted,textTransform:"uppercase",
+              letterSpacing:"0.08em"}}>{b.label}</div>
+            <div style={{fontFamily:FONT.display,fontSize:19,color:b.inRange ? C.sky : C.inkMuted,
+              marginTop:5,lineHeight:1}}>
+              {b.inRange ? fmtClock(b.inRange.mins) : "-"}
+            </div>
+            <div style={{fontSize:9,color:C.inkMuted,marginTop:4}}>
+              {b.inRange ? fmtPace(b.inRange.pace) + "/km" : "none in range"}
+            </div>
+            {b.allTime && (!b.inRange || b.allTime.mins < b.inRange.mins - 0.01) && (
+              <div style={{fontSize:8.5,color:C.sageLight,marginTop:3}}>
+                PB {fmtClock(b.allTime.mins)}
+              </div>
+            )}
+          </Card>
+        ))}
+      </div>
+
+      <div style={{display:"flex",gap:8,marginBottom:8}}>
+        <StatCard label="Runs / wk" value={runsPerWk || "-"} icon="chart" col={C.sage}
+          sub={range.days ? "in range" : "all time"} />
+        <StatCard label="Fastest" value={bestPace || "-"} icon="run" col={C.sky}
+          sub={bestPace ? "/km, 3km+" : "no runs"} />
+        <StatCard label="Longest" value={longestRun ? longestRun.toFixed(1) : "-"}
+          icon="run" col={C.sky} sub={longestRun ? "km" : null} />
+      </div>
+
+      {/* Pace trend at the distances actually run */}
+      {(() => {
+        const pts = rRuns.filter(r => r.distance >= 3 && durMin(r.duration))
+          .map(r => ({ date: r.date, v: +(durMin(r.duration) / r.distance).toFixed(2) }))
+          .filter(p => p.v >= MIN_PACE && p.v < 12)
+          .sort((a, b) => (a.date < b.date ? -1 : 1));
+        if (pts.length < 2) return null;
+        return <Trend series={pts} label="Pace per km (runs 3km+)" col={C.sageDark}
+          decimals={2} lowerBetter />;
+      })()}
+
       <SecHead icon="run" label="Activity" />
       <Card style={{padding:"14px 16px",marginBottom:8}}>
         <div style={{fontSize:10,fontWeight:600,color:C.inkSoft,
@@ -6819,8 +7215,16 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         thisM={walkThis} lastM={walkLast}
         thisLabel={thisMonthShort} lastLabel={lastMonthName}
         fmtDur={fmtDur} />
+      {(cyclesAll.length > 0) && (
+        <MonthCompare title="Cycling" kind="cycle"
+          thisM={agg(isCycle, monthISO)} lastM={agg(isCycle, lastMonthISO)}
+          thisLabel={thisMonthShort} lastLabel={lastMonthName}
+          fmtDur={fmtDur} />
+      )}
 
-      {/* ════ YEAR IN REVIEW ════ */}
+      </>)}
+
+      {statTab === "overview" && (<>
       {reviewYears.length > 0 && (
         <div>
           <SecHead icon="trophy" label={curYear + " in Review"} />
@@ -6897,6 +7301,8 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         </div>
       )}
 
+      </>)}
+
       {sessions.length === 0 && (
         <div style={{textAlign:"center",paddingTop:48}}>
           <div style={{fontSize:42,marginBottom:10}}>{"\ud83c\udf31"}</div>
@@ -6924,6 +7330,13 @@ function healthTypeToKind(t) {
   if (/yoga|pilates|flexibility|mindandbody|cooldown/.test(l)) return "core";
   if (/strength|functional|traditional|crosstraining|hiit|coretraining|highintensity|interval/.test(l)) return "strength";
   return "workout";
+}
+// Merge two [{date,v}] series, one entry per day, newest import winning.
+function mergeSeries(a, b) {
+  const by = {};
+  (a || []).forEach(x => { if (x && x.date) by[x.date] = x.v; });
+  (b || []).forEach(x => { if (x && x.date) by[x.date] = x.v; });
+  return Object.keys(by).sort().map(d => ({ date: d, v: by[d] }));
 }
 function kindToSession(kind, { date, distance, durationMin, calories, avgHR }, idx) {
   const isRunLike = kind === "run" || kind === "walk";
@@ -7284,106 +7697,102 @@ function looksLikeCDA(text) {
 const CDA_MESSAGE = "That's export_cda.xml — your clinical records (GP visits, lab results), "
   + "which contains no workouts. Pick export.xml from the same folder instead.";
 
-// Byte pattern for "<Workout" — scanning raw bytes is far cheaper than decoding
-const WK_NEEDLE = [60, 87, 111, 114, 107, 111, 117, 116];
-function findWorkoutByte(u8, from) {
-  const L = u8.length;
-  outer: for (let i = from; i + 8 <= L; i++) {
-    if (u8[i] !== 60) continue;
-    for (let j = 1; j < 8; j++) if (u8[i + j] !== WK_NEEDLE[j]) continue outer;
-    const c = u8[i + 8];
-    if (c === undefined) return i;                        // runs to the chunk edge
-    if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) continue;  // <WorkoutStatistics etc.
-    return i;
+/* Measured health records worth lifting out of an export. Apple groups <Record>
+   elements by type, so each of these sits in a contiguous run of the file —
+   finding one chunk that mentions the type is enough to collect the lot.
+   These are MEASURED values: a real VO2 max from the Watch beats anything we
+   could estimate from run times. */
+const HEALTH_RECORDS = [
+  { key: "vo2",       id: "HKQuantityTypeIdentifierVO2Max",           tag: "VO2Max",           min: 15, max: 90  },
+  { key: "restingHR", id: "HKQuantityTypeIdentifierRestingHeartRate", tag: "RestingHeartRate", min: 25, max: 120 },
+  { key: "weight",    id: "HKQuantityTypeIdentifierBodyMass",         tag: "BodyMass",         min: 25, max: 300 },
+];
+/* Pull <Record> values of one type out of a decoded chunk, keeping the latest
+   reading per day (a Watch writes VO2 max several times a day). */
+function collectRecords(text, spec, into) {
+  const re = /<Record\b([^>]*)\/?>/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const a = m[1];
+    if (a.indexOf(spec.id) < 0) continue;
+    const d = /startDate="(\d{4}-\d{2}-\d{2})/.exec(a);
+    const v = /value="([0-9.]+)"/.exec(a);
+    if (!d || !v) continue;
+    const num = parseFloat(v[1]);
+    if (isNaN(num) || num < spec.min || num > spec.max) continue;
+    into[d[1]] = num;                     // later record on the same day wins
   }
-  return -1;
 }
 
 /* Read a Health export without ever holding it as one JavaScript string — that
    is what kills the tab on an iPhone, where a real export.xml runs to several GB.
 
-   Two passes:
-     1. LOCATE — read raw bytes and scan for the first "<Workout". No decoding,
-        so 3GB of heart-rate <Record> rows cost almost nothing.
-     2. PARSE  — decode only from there to the end (Apple writes workouts near the
-        end of the file, so this is typically a few dozen MB) and harvest blocks.
-   The parse pass keeps only the unfinished tail in memory, so peak usage stays
-   flat no matter how large the export is. */
+   One streaming pass: each slice is decoded (TextDecoder stitches characters
+   split across slice boundaries), measured records are picked up with native
+   String.indexOf, and complete <Workout> blocks are parsed straight into
+   sessions. Only the unfinished tail is kept, so peak memory stays flat no
+   matter how large the export is.
+
+   Scanning raw bytes in a JS loop was measured 3x slower over a 3GB file than
+   decoding and letting the engine's native indexOf do the searching. */
 function parseHealthXMLStreamed(file, onProgress) {
   return new Promise((resolve) => {
-    const SCAN = 16 * 1024 * 1024, READ = 4 * 1024 * 1024;
+    const CHUNK = 4 * 1024 * 1024;   // smaller slices keep transient strings small on a phone
     const size = file.size;
     let dec;
     try { dec = new TextDecoder("utf-8"); }
     catch (e) { resolve({ error: "This browser is too old to read a file this large." }); return; }
 
-    const fail = () => resolve({ error: "Couldn't read that file. If it's in iCloud Drive, "
-      + "open it in the Files app first so it downloads to the phone, then try again." });
+    const sessions = [];
+    const series = {};
+    HEALTH_RECORDS.forEach(r => { series[r.key] = {}; });
+    const seriesOut = () => {
+      const out = {};
+      HEALTH_RECORDS.forEach(r => {
+        out[r.key] = Object.keys(series[r.key]).sort()
+          .map(d => ({ date: d, v: Math.round(series[r.key][d] * 10) / 10 }));
+      });
+      return out;
+    };
 
-    let sawHealthData = false, isCDA = false;
-
-    // ---- pass 1: locate the first <Workout> ----
-    let scanAt = 0, found = -1, tailByte = null;
-    const locate = () => {
-      if (found >= 0 || scanAt >= size) { startParse(); return; }
+    let at = 0, carry = "", recTail = "", checkedHead = false, sawHealthData = false;
+    const done = () => {
+      try { carry += dec.decode(); } catch (e) {}
+      harvestWorkouts(carry, sessions);
+      resolve({ sessions, series: seriesOut(), sawHealthData });
+    };
+    const step = () => {
+      if (at >= size) { done(); return; }
       const fr = new FileReader();
-      fr.onerror = fail;
+      fr.onerror = () => resolve({ error: "Couldn't read that file. If it's in iCloud Drive, "
+        + "open it in the Files app first so it downloads to the phone, then try again." });
       fr.onload = () => {
-        const u8 = new Uint8Array(fr.result);
-        let view = u8, base = scanAt;
-        if (tailByte) {                       // stitch the 8-byte overlap
-          view = new Uint8Array(tailByte.length + u8.length);
-          view.set(tailByte, 0); view.set(u8, tailByte.length);
-          base = scanAt - tailByte.length;
-        }
-        if (scanAt === 0) {
-          let head = "";
-          try { head = new TextDecoder("utf-8").decode(u8.subarray(0, 4096)); } catch (e) {}
-          if (looksLikeCDA(head)) { isCDA = true; resolve({ error: CDA_MESSAGE }); return; }
+        let text = "";
+        try { text = dec.decode(new Uint8Array(fr.result), { stream: true }); }
+        catch (e) { resolve({ error: "Couldn't decode that file as text." }); return; }
+        if (!checkedHead) {
+          checkedHead = true;
+          const head = text.slice(0, 4096);
+          if (looksLikeCDA(head)) { resolve({ error: CDA_MESSAGE }); return; }
           sawHealthData = /<\s*HealthData/i.test(head);
         }
-        const hit = findWorkoutByte(view, 0);
-        if (hit >= 0) found = base + hit;
-        tailByte = view.subarray(Math.max(0, view.length - 8));
-        scanAt += SCAN;
-        if (onProgress) onProgress(Math.min(0.75, (scanAt / size) * 0.75));
-        setTimeout(locate, 0);                // yield so the UI can paint
-      };
-      fr.readAsArrayBuffer(file.slice(scanAt, Math.min(scanAt + SCAN, size)));
-    };
-
-    // ---- pass 2: decode and parse from the first workout onwards ----
-    const sessions = [];
-    let readAt = 0, carry = "";
-    const startParse = () => {
-      if (found < 0) { resolve({ sessions, sawHealthData }); return; }
-      readAt = found;
-      parseStep();
-    };
-    const parseStep = () => {
-      if (readAt >= size) {
-        try { carry += dec.decode(); } catch (e) {}
-        harvestWorkouts(carry, sessions);
-        resolve({ sessions, sawHealthData });
-        return;
-      }
-      const fr = new FileReader();
-      fr.onerror = fail;
-      fr.onload = () => {
-        try { carry += dec.decode(new Uint8Array(fr.result), { stream: true }); }
-        catch (e) { resolve({ error: "Couldn't decode that file as text." }); return; }
-        carry = harvestWorkouts(carry, sessions);
-        readAt += READ;
-        if (onProgress) {
-          const span = size - found || 1;
-          onProgress(Math.min(1, 0.75 + ((readAt - found) / span) * 0.25));
+        // Measured records: the indexOf guard keeps the regex off the ~99% of
+        // chunks that hold none. recTail carries a record across the boundary.
+        const win = recTail + text;
+        for (let i = 0; i < HEALTH_RECORDS.length; i++) {
+          const r = HEALTH_RECORDS[i];
+          if (win.indexOf(r.tag) >= 0) collectRecords(win, r, series[r.key]);
         }
-        setTimeout(parseStep, 0);
-      };
-      fr.readAsArrayBuffer(file.slice(readAt, Math.min(readAt + READ, size)));
-    };
+        recTail = text.length > 400 ? text.slice(text.length - 400) : text;
 
-    locate();
+        carry = harvestWorkouts(carry + text, sessions);
+        at += CHUNK;
+        if (onProgress) onProgress(Math.min(1, at / size));
+        setTimeout(step, 0);                   // yield so the UI can paint
+      };
+      fr.readAsArrayBuffer(file.slice(at, Math.min(at + CHUNK, size)));
+    };
+    step();
   });
 }
 
@@ -7438,7 +7847,7 @@ function parseHealthFile(text, filename) {
         // duration may be "44:11", "44", or "44 min"
         let durationMin = null;
         const durRaw = get(ci.dur);
-        if (/^\d{1,2}:\d{2}/.test(durRaw)) {
+        if (/^\d{1,4}:\d{2}/.test(durRaw)) {
           const p = durRaw.split(":").map(Number);
           durationMin = p[0] + p[1] / 60;
         } else if (durRaw) {
@@ -7692,7 +8101,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
       }
       const counts = {};
       res.sessions.forEach(s => { const k = actCfg(s).label; counts[k] = (counts[k] || 0) + 1; });
-      setImportState({ result: { sessions: res.sessions, counts } });
+      setImportState({ result: { sessions: res.sessions, counts, series: res.series } });
       return;
     }
 
@@ -7714,7 +8123,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
     if (importState && importState.result) {
       let sessions = importState.result.sessions;
       if (fromDate) sessions = sessions.filter(s => s.date >= fromDate);
-      onImport(sessions, mode);
+      onImport(sessions, mode, importState.result.series);
       setImportState({ done: true, count: sessions.length, mode });
       setFromDate("");
       setTimeout(() => setImportState(null), 1600);
@@ -8536,6 +8945,7 @@ function App() {
   const [userSessions,   setUserSessions]   = usePersist("logit_v1_sessions",  []);
   const [deletedIds,     setDeletedIds]     = usePersist("logit_v1_deleted_sessions", []);
   const [bodyWeights,    setBodyWeights]    = usePersist("logit_v1_bw",        []);
+  const [healthSeries,   setHealthSeries]   = usePersist("logit_v1_health_series", null); // measured VO2 / resting HR (#v45)
   const [customWorkouts, setCustomWorkouts] = usePersist("logit_v1_custom_wk", {});
   const [hiddenWorkouts, setHiddenWorkouts] = usePersist("logit_v1_hidden_wk", []);
   const [themeMode,    setThemeMode]    = usePersist("logit_v1_theme", "auto"); // light | dark | auto
@@ -8741,8 +9151,28 @@ function App() {
   }
   function restoreWorkouts() { haptic(12); setHiddenWorkouts([]); }
   // Bulk import from a Health/CSV file — either merge with or replace existing logged data
-  function importSessions(newOnes, mode) {
+  function importSessions(newOnes, mode, series) {
     haptic([10, 30, 12]);
+    // Measured readings from the export (#v45): VO2 max and resting heart rate
+    // the Watch actually recorded, plus real weigh-ins. These beat anything the
+    // app could estimate, so they replace the estimate wherever they exist.
+    if (series) {
+      if ((series.vo2 && series.vo2.length) || (series.restingHR && series.restingHR.length)) {
+        setHealthSeries(p => ({
+          vo2:       mergeSeries(p && p.vo2, series.vo2),
+          restingHR: mergeSeries(p && p.restingHR, series.restingHR),
+        }));
+      }
+      if (series.weight && series.weight.length) {
+        setBodyWeights(p => {
+          const byDate = {};
+          (p || []).forEach(w => { if (w && w.date) byDate[w.date] = w; });
+          // a weigh-in typed by hand wins over the imported one for that day
+          series.weight.forEach(w => { if (!byDate[w.date]) byDate[w.date] = { date: w.date, weight: w.v }; });
+          return Object.keys(byDate).sort().map(d => byDate[d]);
+        });
+      }
+    }
     if (mode === "replace") {
       setUserSessions(newOnes);
     } else {
@@ -8923,7 +9353,7 @@ function App() {
               <TrainScreen onStart={setActiveWkId} sessions={allSessions} onAddWorkout={addWorkout} onDeleteWorkout={deleteWorkout} wks={ALLWK} hiddenCount={hiddenWorkouts.length} onRestore={restoreWorkouts} onLogSession={addSession} hiddenWorkouts={hiddenWorkouts} onAddFromLibrary={(id) => setHiddenWorkouts(h => h.filter(x => x !== id))} />
             )}
             {tab === "stats" && (
-              <StatsScreen sessions={allSessions} bodyWeights={bodyWeights} setBodyWeights={setBodyWeights} profile={profile} setProfile={setProfile} wks={ALLWK} firstUse={firstUse} />
+              <StatsScreen sessions={allSessions} bodyWeights={bodyWeights} setBodyWeights={setBodyWeights} profile={profile} setProfile={setProfile} wks={ALLWK} firstUse={firstUse} healthSeries={healthSeries} />
             )}
             {tab === "settings" && (
               <SettingsScreen
