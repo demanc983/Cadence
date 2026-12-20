@@ -920,7 +920,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.6.4";
+const APP_VERSION = "v4.6.5";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -1116,6 +1116,8 @@ const IP = {
   star:     "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z",
   body:     "M12 2a3 3 0 100 6 3 3 0 000-6zM5 22v-2a7 7 0 0114 0v2",
   run:      "M13 4a1 1 0 100-2 1 1 0 000 2zm-4.5 6.5l1.5-4 2.5 2 2 3m0 0l2.5-2m-2.5 2l1 4.5M3 18l3.5-1",
+  // Same bicycle as ActIcon, flattened to one path for section headings (#v4.6.5)
+  cycle:    "M2 17a3.5 3.5 0 107 0 3.5 3.5 0 10-7 0M15 17a3.5 3.5 0 107 0 3.5 3.5 0 10-7 0M5.5 17l4-8h5M9.5 9l4.5 8M14.5 9l1.5-3h2",
   steps:    "M22 12h-4l-3 9L9 3l-3 9H2",
   dumbbell: "M6.5 6.5h.01M17.5 6.5h.01M4 9.5v5M20 9.5v5M7 6.5v11M17 6.5v11M7 12h10",
   heart:    "M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z",
@@ -6106,8 +6108,9 @@ const IS_RUN   = s => s.type === "run" && !IS_WALK(s) && !IS_CYCLE(s);
 function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfile, wks, firstUse,
                        healthSeries }) {
   const [rangeId,    setRangeId]    = useState("3m");      // 4w | 3m | 1y | all (#v45)
-  const [statTab,    setStatTab]    = useState("overview"); // overview | running | training | body
+  const [statTab,    setStatTab]    = useState("overview"); // overview | running | cycling | training | body
   const [showRecords, setShowRecords] = useState(false);
+  const [showRideRecords, setShowRideRecords] = useState(false);  // #v4.6.5
   const [editGoals,  setEditGoals]  = useState(false);
   const workouts  = sessions.filter(s => s.type === "workout");
   const strength  = sessions.filter(s => s.type === "strength");
@@ -6312,6 +6315,56 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const rangeCycleKm = +rCycles.reduce((a, r) => a + (r.distance || 0), 0).toFixed(1);
   const rangeWalkKm  = +rWalks.reduce((a, r) => a + (r.distance || 0), 0).toFixed(1);
   const rangeMins    = rSessions.reduce((a, s) => a + (durMin(s.duration) || 0), 0);
+
+  /* ── Cycling (#v4.6.5) ─────────────────────────────────────────────────
+     Rides are measured by speed, not pace, so the cycling tab mirrors the
+     running one with km/h in place of min/km. Bests use the same distance
+     buckets as running: a ride is the same length whichever sport it is. */
+  const MAX_SPEED = 60;   // km/h average — above this is bad data, not a ride
+  const speedOf = r => {
+    const t = durMin(r.duration);
+    if (!t || !r.distance) return null;
+    const s = r.distance / (t / 60);
+    return s > 0 && s <= MAX_SPEED ? s : null;
+  };
+  const fmtSpeed = s => (s == null ? "-" : s.toFixed(1));
+  // Best time at a distance, for rides. Same shape as bestAt, speed instead of pace.
+  function bestRideAt(rides, b) {
+    let best = null;
+    for (const r of rides) {
+      if (!r.distance || r.distance < b.min || r.distance > b.max) continue;
+      const t = durMin(r.duration), sp = speedOf(r);
+      if (!t || sp == null) continue;
+      if (!best || t < best.mins) best = { mins: t, speed: sp, run: r };
+    }
+    return best;
+  }
+  /* A bike ladder, not the running one: 20K is the short-ride benchmark where
+     a half marathon is the running one. An empty bucket reads "-", the same as
+     Half did before the first half marathon was logged. */
+  const CYCLE_BUCKETS = [
+    { id: "c5k",  label: "5K",  min: 4.8,  max: 6.2,  tile: true },
+    { id: "c10k", label: "10K", min: 9.6,  max: 11.5, tile: true },
+    { id: "c20k", label: "20K", min: 19,   max: 22,   tile: true },
+  ];
+  const cyclePbs = CYCLE_BUCKETS.map(b => ({
+    ...b, inRange: bestRideAt(rCycles, b), allTime: bestRideAt(cyclesAll, b),
+  }));
+  // Fastest average speed over a ride long enough to mean something.
+  const MIN_RIDE_KM = 5;
+  const bestSpeedObj = (() => {
+    let best = null;
+    for (const r of rCycles) {
+      if (!r.distance || r.distance < MIN_RIDE_KM) continue;
+      const sp = speedOf(r);
+      if (sp == null) continue;
+      if (!best || sp > best.speed) best = { speed: sp, run: r };
+    }
+    return best;
+  })();
+  const longestRide = rCycles.length
+    ? Math.max(...rCycles.map(r => r.distance || 0)) : null;
+  const ridesPerWk = rCycles.length ? perWeek(rCycles.length) : null;
 
   // ── Health metrics (BMI + BMR/TDEE) ──
   const hCm = profile && profile.heightCm ? +profile.heightCm : null;
@@ -6581,11 +6634,10 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           may read slower than your 5K pace.
         </div>
         {(() => {
-          const longestRide = cyclesAll.length ? Math.max(...cyclesAll.map(r => r.distance || 0)) : null;
+          // Ride rows moved to the cycling records sheet in v4.6.5.
           const rows = [
-            ["Longest ride", longestRide ? longestRide.toFixed(2) + " km" : "-"],
             ["Total runs", String(runsOnly.length)],
-            ["Total rides", String(cyclesAll.length)],
+            ["Total run km", runsOnly.reduce((a, r) => a + (r.distance || 0), 0).toFixed(0)],
             ["Total sessions", String(sessions.length)],
             ["Highest VO2 max", vo2Series.length ? Math.max(...vo2Series.map(v => v.v)).toFixed(1) : "-"],
             ["Lowest resting HR", rhrSeries.length ? String(Math.min(...rhrSeries.map(v => v.v))) : "-"],
@@ -6599,6 +6651,83 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           ));
         })()}
       </Sheet>
+
+      {/* ════ CYCLING RECORDS (#v4.6.5) — the ride equivalent of the above ════ */}
+      <Sheet open={showRideRecords} onClose={() => setShowRideRecords(false)} title="Cycling records">
+        <div style={{fontSize:11.5,color:C.inkMuted,lineHeight:1.5,marginTop:-8,marginBottom:14}}>
+          Best ever on the bike, from every ride logged or imported. Runs and walks
+          are kept out, so nothing here is a running time in disguise.
+        </div>
+        {cyclePbs.map(b => (
+          <div key={b.id} style={{display:"flex",alignItems:"center",gap:12,padding:"11px 0",
+            borderBottom:"1px solid " + C.lineSoft}}>
+            <div style={{width:40,fontFamily:FONT.display,fontSize:15,color:C.sageDark}}>{b.label}</div>
+            <div style={{flex:1}}>
+              <div style={{fontFamily:FONT.display,fontSize:18,color:C.ink,lineHeight:1}}>
+                {b.allTime ? fmtClock(b.allTime.mins) : "-"}
+              </div>
+              <div style={{fontSize:10,color:C.inkMuted,marginTop:3}}>
+                {b.allTime ? fmtSpeed(b.allTime.speed) + " km/h \u00B7 " + fmtDate(b.allTime.run.date)
+                           : "no full " + b.label + " ride logged yet"}
+              </div>
+            </div>
+          </div>
+        ))}
+        {(() => {
+          let far = null, quick = null;
+          for (const r of cyclesAll) {
+            if (!r.distance) continue;
+            if (!far || r.distance > far.distance) far = r;
+            if (r.distance >= MIN_RIDE_KM) {
+              const sp = speedOf(r);
+              if (sp != null && (!quick || sp > quick.sp)) quick = { sp, run: r };
+            }
+          }
+          const big = [];
+          if (far) {
+            const t = durMin(far.duration), sp = speedOf(far);
+            big.push(["Long", far.distance.toFixed(2) + " km",
+              (sp != null ? fmtSpeed(sp) + " km/h \u00B7 " : "") + fmtDate(far.date)]);
+          }
+          if (quick) {
+            big.push(["Fast", fmtSpeed(quick.sp) + " km/h",
+              quick.run.distance.toFixed(2) + " km \u00B7 " + fmtDate(quick.run.date)]);
+          }
+          return big.map(([lab, val, sub]) => (
+            <div key={lab} style={{display:"flex",alignItems:"center",gap:12,padding:"11px 0",
+              borderBottom:"1px solid " + C.lineSoft}}>
+              <div style={{width:40,fontFamily:FONT.display,fontSize:15,color:C.sageDark}}>{lab}</div>
+              <div style={{flex:1}}>
+                <div style={{fontFamily:FONT.display,fontSize:18,color:C.ink,lineHeight:1}}>{val}</div>
+                <div style={{fontSize:10,color:C.inkMuted,marginTop:3}}>{sub}</div>
+              </div>
+            </div>
+          ));
+        })()}
+        <div style={{fontSize:10.5,color:C.inkMuted,lineHeight:1.5,marginTop:12,marginBottom:4}}>
+          Fastest is an average over a whole ride of {MIN_RIDE_KM}km or more — Cadence has no
+          per-kilometre splits, so it can't find your quickest stretch inside a ride,
+          and top speed isn't in the data at all.
+        </div>
+        {(() => {
+          const km = cyclesAll.reduce((a, r) => a + (r.distance || 0), 0);
+          const mins = cyclesAll.reduce((a, r) => a + (durMin(r.duration) || 0), 0);
+          const rows = [
+            ["Total rides", String(cyclesAll.length)],
+            ["Total ride km", km.toFixed(0)],
+            ["Total time", fmtDur(mins)],
+            ["Average speed", mins > 0 ? fmtSpeed(km / (mins / 60)) + " km/h" : "-"],
+          ];
+          return rows.map(([l, v]) => (
+            <div key={l} style={{display:"flex",justifyContent:"space-between",
+              padding:"9px 0",borderBottom:"1px solid " + C.lineSoft}}>
+              <span style={{fontSize:12.5,color:C.inkMid}}>{l}</span>
+              <span style={{fontSize:12.5,fontWeight:700,color:C.ink}}>{v}</span>
+            </div>
+          ));
+        })()}
+      </Sheet>
+
       <div style={{fontFamily:FONT.display,fontSize:30,color:C.ink}}>
         Your Stats
       </div>
@@ -6624,7 +6753,9 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       {/* ════ TABS ════ */}
       <div style={{display:"flex",gap:16,borderBottom:"1px solid " + C.lineSoft,
         marginBottom:16,overflowX:"auto"}}>
-        {[["overview","Overview"],["running","Running"],["training","Training"],["body","Body"]].map(([id,lbl]) => (
+        {[["overview","Overview"],["running","Running"],
+          ...(cyclesAll.length ? [["cycling","Cycling"]] : []),
+          ["training","Training"],["body","Body"]].map(([id,lbl]) => (
           <button key={id} onClick={() => { haptic(6); setStatTab(id); }}
             style={{background:"none",border:"none",cursor:"pointer",padding:"0 0 9px",
               fontFamily:FONT.ui,fontSize:13,whiteSpace:"nowrap",
@@ -7279,12 +7410,108 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         thisM={walkThis} lastM={walkLast}
         thisLabel={thisMonthShort} lastLabel={lastMonthName}
         fmtDur={fmtDur} />
-      {(cyclesAll.length > 0) && (
-        <MonthCompare title="Cycling" kind="cycle"
-          thisM={agg(isCycle, monthISO)} lastM={agg(isCycle, lastMonthISO)}
-          thisLabel={thisMonthShort} lastLabel={lastMonthName}
-          fmtDur={fmtDur} />
+      {/* Cycling moved to its own tab in v4.6.5 */}
+
+      </>)}
+
+      {/* ════ CYCLING (#v4.6.5) — the running tab's shape, in km/h ════ */}
+      {statTab === "cycling" && (<>
+
+      {/* Nothing in range: a row of dashes tells you less than a sentence does.
+         The records sheet below still has every all-time ride in it. */}
+      {rCycles.length === 0 && (
+        <Card style={{padding:"16px 18px",marginBottom:8,marginTop:4}}>
+          <div style={{fontSize:12.5,color:C.inkMid,lineHeight:1.55}}>
+            {cyclesAll.length
+              ? "No rides in the last " + (range.label || "").toLowerCase() + ". Your "
+                + cyclesAll.length + " logged rides sit further back \u2014 widen the range "
+                + "above, or open the records below."
+              : "No rides logged yet."}
+          </div>
+        </Card>
       )}
+
+      {rCycles.length > 0 && (<>
+      <SecHead icon="trophy" label="Bests by distance" first />
+      <div style={{display:"flex",gap:8,marginBottom:8}}>
+        {cyclePbs.filter(b => b.tile).map(b => (
+          <Card key={b.id} style={{flex:1,padding:"13px 6px",textAlign:"center"}}>
+            <div style={{fontSize:9.5,color:C.inkMuted,textTransform:"uppercase",
+              letterSpacing:"0.08em"}}>{b.label}</div>
+            <div style={{fontFamily:FONT.display,fontSize:19,
+              color:b.inRange ? ACT.cycle.col : C.inkMuted,marginTop:5,lineHeight:1}}>
+              {b.inRange ? fmtClock(b.inRange.mins) : "-"}
+            </div>
+            <div style={{fontSize:9,color:C.inkMuted,marginTop:4}}>
+              {b.inRange ? fmtSpeed(b.inRange.speed) + " km/h" : "none in range"}
+            </div>
+            {b.allTime && (!b.inRange || b.allTime.mins < b.inRange.mins - 0.01) && (
+              <div style={{fontSize:8.5,color:C.sageLight,marginTop:3}}>
+                PB {fmtClock(b.allTime.mins)}
+              </div>
+            )}
+          </Card>
+        ))}
+      </div>
+      </>)}
+
+      {/* All-time, so it shows whether or not the range holds a ride. */}
+      <button onClick={() => { haptic(8); setShowRideRecords(true); }}
+        style={{width:"100%",background:C.surface,border:"1px solid " + C.line,borderRadius:13,
+          padding:"13px 16px",cursor:"pointer",fontFamily:FONT.ui,display:"flex",
+          alignItems:"center",gap:12,textAlign:"left",marginBottom:8}}>
+        <div style={{width:34,height:34,borderRadius:10,background:ACT.cycle.col + "1A",flexShrink:0,
+          display:"flex",alignItems:"center",justifyContent:"center"}}>
+          <ActIcon kind="cycle" sz={17} />
+        </div>
+        <div style={{flex:1}}>
+          <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Cycling records</div>
+          <div style={{fontSize:10.5,color:C.inkMuted,marginTop:1}}>Longest, fastest and totals</div>
+        </div>
+        <div style={{color:C.sageLight,fontSize:19}}>{"\u203A"}</div>
+      </button>
+
+      {rCycles.length > 0 && (<>
+      <div style={{display:"flex",gap:8,marginBottom:8}}>
+        <StatCard label="Rides / wk" value={ridesPerWk || "-"} icon="chart" col={C.sage}
+          sub={range.days ? "in range" : "all time"} />
+        <StatCard label="Fastest" value={bestSpeedObj ? fmtSpeed(bestSpeedObj.speed) : "-"}
+          icon="cycle" col={ACT.cycle.col}
+          sub={bestSpeedObj ? "km/h, " + MIN_RIDE_KM + "km+" : "no rides"} />
+        <StatCard label="Longest" value={longestRide ? longestRide.toFixed(1) : "-"}
+          icon="cycle" col={ACT.cycle.col} sub={longestRide ? "km" : null} />
+      </div>
+
+      {/* Speed over the range. Higher is better here, so no lowerBetter. */}
+      {(() => {
+        const rides = rCycles.filter(r => r.distance >= 2 && speedOf(r) != null)
+          .map(r => ({ date: r.date, km: r.distance, mins: durMin(r.duration),
+                       v: +speedOf(r).toFixed(1) }))
+          .sort((a, b) => (a.date < b.date ? -1 : 1));
+        if (rides.length < 2) return null;
+        const spOf = list => {
+          const km = list.reduce((a, r) => a + r.km, 0);
+          return km > 0 ? km / (list.reduce((a, r) => a + r.mins, 0) / 60) : null;
+        };
+        let d = null;
+        if (rides.length >= 6) {
+          const cut = Math.floor(rides.length / 2);
+          const older = spOf(rides.slice(0, cut)), newer = spOf(rides.slice(cut));
+          if (older != null && newer != null) d = newer - older;
+        }
+        return <Trend series={rides.map(r => ({ date: r.date, v: r.v }))}
+          label={"Avg speed km/h \u00b7 " + (range.days ? range.label.toLowerCase() : "all time")}
+          note={rides.length + " rides of 2km+" + (d == null ? "" : " \u00b7 newer half vs older")}
+          col={ACT.cycle.col} decimals={1}
+          value={spOf(rides)} deltaValue={d == null ? 0 : d} fmt={fmtSpeed} />;
+      })()}
+
+      <SecHead icon="cycle" label="Activity" />
+      <MonthCompare title="Cycling" kind="cycle"
+        thisM={agg(isCycle, monthISO)} lastM={agg(isCycle, lastMonthISO)}
+        thisLabel={thisMonthShort} lastLabel={lastMonthName}
+        fmtDur={fmtDur} />
+      </>)}
 
       </>)}
 
