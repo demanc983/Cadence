@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="2cc1650e32" />
+  <meta name="cadence-build" content="b168e942ae" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -1092,7 +1092,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.9.0";
+const APP_VERSION = "v4.9.1";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -3573,6 +3573,171 @@ function HiitTimer({ open, workout, onClose, onComplete }) {
 /* ============================================================
    HIIT BUILDER — design an EMOM / AMRAP / Tabata workout
 ============================================================ */
+/* ── APPLE WATCH .workout EXPORT (#v4.9.1) ─────────────────────────────────
+   A running session written here can be sent to the Watch as a real custom
+   workout. The .workout file is a WorkoutKit WorkoutPlan serialised as binary
+   protobuf. Apple publishes no schema; the field map was reverse-engineered
+   from real exports by github.com/ayaanh03/workoutgen (MIT), and this is a
+   port of it. Every one of that project's six fixtures — real exports from
+   the Workout app — rebuilds byte-for-byte through the code below.
+
+   Running and outdoor only: no other activity type has been mapped from a
+   real export, so a ride or a swim is refused rather than guessed at. */
+const WK_ACTIVITY_RUNNING = 37, WK_LOCATION_OUTDOOR = 3;
+const WK_WORK = 1, WK_RECOVERY = 2;
+const WK_GOAL_TIME = 1, WK_GOAL_DISTANCE = 3, WK_GOAL_OPEN = 4;
+const WK_TIME_UNIT = { s: 1, min: 2 };
+const WK_DIST_UNIT = { m: 1, km: 2, mi: 5 };
+
+function wkVarint(n) {
+  const out = [];
+  for (;;) { const b = n & 0x7f; n = Math.floor(n / 128);
+    if (n) out.push(b | 0x80); else { out.push(b); return Uint8Array.from(out); } }
+}
+function wkCat() {
+  const parts = Array.prototype.slice.call(arguments);
+  let n = 0; parts.forEach(p => { n += p.length; });
+  const out = new Uint8Array(n); let i = 0;
+  parts.forEach(p => { out.set(p, i); i += p.length; });
+  return out;
+}
+const wkF  = (f, n) => wkCat(wkVarint(f << 3), wkVarint(n));
+function wkFD(f, x) {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setFloat64(0, x, true);
+  return wkCat(wkVarint((f << 3) | 1), b);
+}
+function wkFB(f, b) {
+  if (typeof b === "string") b = new TextEncoder().encode(b);
+  return wkCat(wkVarint((f << 3) | 2), wkVarint(b.length), b);
+}
+const wkQty = (unit, value) => wkCat(wkF(1, unit), wkFD(2, value));
+
+function wkGoal(g) {
+  if (g.kind === "open") return wkF(1, WK_GOAL_OPEN);
+  if (g.kind === "time") return wkCat(wkF(1, WK_GOAL_TIME), wkFB(2, wkQty(g.unit, g.value)));
+  return wkCat(wkF(1, WK_GOAL_DISTANCE), wkFB(4, wkQty(g.unit, g.value)));
+}
+// Pace alerts only — that is all a Cadence step can carry. Speed in m/s.
+function wkPaceValue(ms) {
+  return wkCat(wkFB(1, wkQty(WK_DIST_UNIT.m, ms)), wkFB(2, wkQty(WK_TIME_UNIT.s, 1.0)));
+}
+function wkAlert(a) {           // { values:[m/s] } — average pace, single target
+  return wkCat(wkF(1, 1), wkF(2, 1), wkFB(4, wkFB(1, wkPaceValue(a.values[0]))));
+}
+function wkStep(st) {
+  let out = wkFB(1, wkGoal(st.goal));
+  if (st.alert) out = wkCat(out, wkFB(2, wkAlert(st.alert)));
+  return out;
+}
+function wkBody(plan) {
+  let w = wkCat(wkF(1, WK_ACTIVITY_RUNNING), wkF(2, WK_LOCATION_OUTDOOR), wkFB(3, plan.name));
+  if (plan.warmup) w = wkCat(w, wkFB(4, wkStep(plan.warmup)));
+  plan.blocks.forEach(block => {
+    let b = new Uint8Array(0);
+    block.steps.forEach(st => {
+      b = wkCat(b, wkFB(1, wkCat(wkF(1, st.purpose), wkFB(2, wkStep(st)))));
+    });
+    b = wkCat(b, wkF(2, block.iterations));
+    w = wkCat(w, wkFB(5, b));
+  });
+  if (plan.cooldown) w = wkCat(w, wkFB(6, wkStep(plan.cooldown)));
+  return w;
+}
+const wkWrap = (body, uuid) =>
+  wkCat(wkFB(9, uuid.toUpperCase()), wkFB(11, body), wkF(1000, 1), wkF(1002, 5));
+
+/* A Cadence cardio session -> the plan shape above. Returns null with a
+   reason when it cannot be expressed, rather than writing a file the Watch
+   will refuse. */
+function cardioToWorkoutPlan(wk) {
+  if (!wk || wk.cardio !== "run") return { error: "Only running sessions can go to the Watch." };
+  const steps = wk.steps || [];
+  const toGoal = (st) => {
+    if (st.mode === "distance") {
+      const km = +st.value;
+      if (!km || km <= 0) return null;
+      return { kind: "distance", value: km, unit: WK_DIST_UNIT.km };
+    }
+    const sec = durToSeconds(st.value);
+    if (!sec) return null;
+    return { kind: "time", value: sec, unit: WK_TIME_UNIT.s };
+  };
+  // "4:30" in the target box means 4:30 per km.
+  const toAlert = (st) => {
+    const m = String(st.target || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) return null;
+    const sec = +m[1] * 60 + +m[2];
+    return sec > 0 ? { values: [1000 / sec] } : null;
+  };
+  const plan = { name: (wk.name || wk.label || "Cadence session").slice(0, 60), blocks: [] };
+  let unusable = 0;
+  steps.forEach(st => {
+    const goal = toGoal(st);
+    if (!goal) { unusable++; return; }
+    const step = { goal };
+    const alert = toAlert(st);
+    if (alert) step.alert = alert;
+    const reps = Math.max(1, Math.min(99, +st.reps || 1));
+    if (st.kind === "warmup" && !plan.warmup && reps === 1) { plan.warmup = step; return; }
+    if (st.kind === "cooldown" && !plan.cooldown && reps === 1) { plan.cooldown = step; return; }
+    step.purpose = st.kind === "recovery" ? WK_RECOVERY : WK_WORK;
+    /* Consecutive steps that share a rep count belong in ONE block, so the
+       Watch alternates them. "6 x 400m" then "6 x 90s" means six hard efforts
+       each followed by a rest, not six efforts and then six rests — which is
+       what separate blocks would give. */
+    const prev = plan.blocks[plan.blocks.length - 1];
+    if (prev && prev.iterations === reps && reps > 1
+        && prev.steps[prev.steps.length - 1].purpose !== step.purpose) {
+      prev.steps.push(step);
+    } else {
+      plan.blocks.push({ steps: [step], iterations: reps });
+    }
+  });
+  if (!plan.blocks.length) return { error: "Add at least one work or recovery step first." };
+  return { plan, skipped: unusable };
+}
+
+/* uuid5 over the body, so the same session always makes the same file —
+   re-sending it replaces the old one on the Watch rather than stacking up.
+   SubtleCrypto is async and https-only; a random id is a fine fallback. */
+const WK_UUID_NS = "6f0d3c1e-2b9a-4c55-9a4e-5f0b8f6a7c21";
+async function wkPlanUuid(body) {
+  try {
+    const hex = Array.from(body).map(b => b.toString(16).padStart(2, "0")).join("");
+    const ns = new Uint8Array(16);
+    WK_UUID_NS.replace(/-/g, "").match(/.{2}/g).forEach((h, i) => { ns[i] = parseInt(h, 16); });
+    const name = new TextEncoder().encode(hex);
+    const buf = new Uint8Array(ns.length + name.length);
+    buf.set(ns, 0); buf.set(name, ns.length);
+    const d = new Uint8Array(await crypto.subtle.digest("SHA-1", buf)).slice(0, 16);
+    d[6] = (d[6] & 0x0f) | 0x50;
+    d[8] = (d[8] & 0x3f) | 0x80;
+    const x = Array.from(d).map(b => b.toString(16).padStart(2, "0")).join("");
+    return [x.slice(0,8),x.slice(8,12),x.slice(12,16),x.slice(16,20),x.slice(20,32)].join("-");
+  } catch (e) {
+    return (crypto.randomUUID ? crypto.randomUUID()
+      : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
+          const r = Math.random() * 16 | 0;
+          return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16); }));
+  }
+}
+
+async function downloadWorkoutFile(wk) {
+  const built = cardioToWorkoutPlan(wk);
+  if (built.error) return built;
+  const body = wkBody(built.plan);
+  const file = wkWrap(body, await wkPlanUuid(body));
+  const safe = (wk.name || "session").replace(/[^A-Za-z0-9 _-]/g, "").trim() || "session";
+  const blob = new Blob([file], { type: "application/octet-stream" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = safe + ".workout";
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { ok: true, bytes: file.length, skipped: built.skipped };
+}
+
 /* ── CARDIO SESSION BUILDER (#v4.9.0) ───────────────────────────────────────
    A run, ride or swim written down as steps. Deliberately a plan, not a
    player: iOS gives a web app no background location and no reliable wake
@@ -6045,6 +6210,7 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
   const [section, setSection] = useState("strength");      // #v4.9.0
   const [cardioBuild, setCardioBuild] = useState(null);    // discipline being built
   const [planWk, setPlanWk] = useState(null);              // cardio plan being viewed
+  const [wkSend, setWkSend] = useState(null);              // .workout export result
   const workoutSessions = sessions.filter(s => s.type === "workout");
   // Show all folders that have workouts, but always keep HIIT visible (even empty)
   // so users can discover and build their first HIIT workout there.
@@ -6276,7 +6442,8 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
         onClose={() => setCardioBuild(null)} onSaveWorkout={onAddWorkout} />
 
       {/* The plan, written out (#v4.9.0) */}
-      <Sheet open={!!planWk} onClose={() => setPlanWk(null)} title={planWk ? planWk.name || planWk.label : ""}>
+      <Sheet open={!!planWk} onClose={() => { setPlanWk(null); setWkSend(null); }}
+        title={planWk ? planWk.name || planWk.label : ""}>
         {planWk && (() => {
           const t = cardioTotal(planWk.steps, planWk.cardio);
           return (
@@ -6302,6 +6469,31 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
                 Cadence keeps the plan; your Watch measures the session. Log it here
                 when you are done, or let the next Health import bring it in.
               </div>
+              {planWk.cardio === "run" && (
+                <>
+                  <Btn label="Send to Apple Watch" full icon="share"
+                    style={{marginBottom:9}}
+                    onClick={async () => {
+                      haptic(10);
+                      const r = await downloadWorkoutFile(planWk);
+                      setWkSend(r && r.error ? { error: r.error }
+                        : { ok: true, skipped: (r && r.skipped) || 0 });
+                    }} />
+                  <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginBottom:14}}>
+                    Saves a .workout file. Open it on your iPhone and the Workout
+                    app imports it to your Watch as a custom workout.
+                  </div>
+                </>
+              )}
+              {wkSend && (
+                <div style={{fontSize:12,lineHeight:1.55,marginBottom:14,padding:"10px 12px",
+                  borderRadius:10,background:wkSend.error ? ACT.hiit.col + "1A" : C.sageFog,
+                  color:wkSend.error ? C.ink : C.inkMid}}>
+                  {wkSend.error ? wkSend.error
+                    : "Saved. Open the file on your iPhone to add it to your Watch."
+                      + (wkSend.skipped ? " " + wkSend.skipped + " step(s) had no time or distance and were left out." : "")}
+                </div>
+              )}
               <Btn label="Log this as done" primary full icon="check"
                 onClick={() => {
                   const w = planWk; setPlanWk(null);
