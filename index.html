@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="6fc4a974a9" />
+  <meta name="cadence-build" content="00abf9eb31" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -143,6 +143,8 @@ function applyTheme(dark, scheme) {
    app snaps to one of these fourteen steps; before this there were 37, which is
    what happens when each card is styled on its own. Keep to the scale. */
 const TYPE = [11, 12, 13, 15, 17, 20, 24, 28, 34, 40, 48, 56, 64, 110];
+// Onboarding fields nobody needs to answer to start using the app (#v4.8.1)
+const OPTIONAL_FIELDS = /weight|height/i;
 
 /* What each derived figure means, and where it comes from (#v4.8.0).
    Two afternoons went on "why is my pace 7.2" and "why is VO2 max blank",
@@ -1050,7 +1052,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.8.0";
+const APP_VERSION = "v4.8.1";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -6280,6 +6282,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const [showRecords, setShowRecords] = useState(false);
   const [showRideRecords, setShowRideRecords] = useState(false);  // #v4.6.5
   const [why, setWhy] = useState(null);                           // #v4.8.0
+  const [showYear, setShowYear] = useState(false);                // #v4.8.1
   const [editGoals,  setEditGoals]  = useState(false);
   const workouts  = sessions.filter(s => s.type === "workout");
   const strength  = sessions.filter(s => s.type === "strength");
@@ -6846,6 +6849,127 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
             Settings and both fill in, along with your weigh-ins.
           </div>
         )}
+      </Sheet>
+
+      {/* ════ YEAR IN REVIEW (#v4.8.1) ════ */}
+      <Sheet open={showYear} onClose={() => setShowYear(false)} title={curYear + " in review"}>
+{reviewYears.length > 0 && (
+        <div>
+          <SecHead icon="trophy" label={curYear + " in Review"} />
+          {/* Current-year headline tiles */}
+          {(() => {
+            const cur = reviewYears.find(y => y.year === curYear) || reviewYears[0];
+            return (
+              <Card style={{padding:"16px 18px",marginBottom:8,
+                background:"linear-gradient(135deg," + C.sageFog + "," + C.surface + ")",
+                border:"1px solid " + C.sagePale}}>
+                <div style={{display:"flex",justifyContent:"space-between",
+                  alignItems:"baseline",marginBottom:14}}>
+                  <span style={{fontFamily:FONT.display,fontSize:20,color:C.ink}}>{cur.year}</span>
+                  <span style={{fontSize:11,color:C.sage,fontWeight:700,
+                    textTransform:"uppercase",letterSpacing:"0.1em"}}>So far</span>
+                </div>
+                <div style={{display:"flex",justifyContent:"space-between",textAlign:"center"}}>
+                  {[
+                    { v: cur.activeDays, l: "Active days" },
+                    { v: cur.sessions,   l: "Sessions" },
+                    { v: cur.runKm.toFixed(0), l: "Km run" },
+                    { v: cur.walkKm.toFixed(0), l: "Km walk" },
+                  ].map(item => (
+                    <div key={item.l} style={{flex:1}}>
+                      <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark,lineHeight:1}}>
+                        {item.v}
+                      </div>
+                      <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
+                        letterSpacing:"0.06em",marginTop:4}}>{item.l}</div>
+                    </div>
+                  ))}
+                </div>
+                {/* What those sessions were (#v46) */}
+                {cur.byKind.length > 0 && (
+                  <div style={{marginTop:16}}>
+                    <div style={{display:"flex",height:9,borderRadius:5,overflow:"hidden",
+                      background:C.surfaceAlt}}>
+                      {cur.byKind.map(k => (
+                        <div key={k.key} style={{width:(k.n / cur.sessions * 100) + "%",
+                          background:k.col}} />
+                      ))}
+                    </div>
+                    <div style={{display:"flex",flexWrap:"wrap",gap:"6px 13px",marginTop:9}}>
+                      {cur.byKind.map(k => (
+                        <span key={k.key} style={{fontSize:11,color:C.inkMid,
+                          display:"flex",alignItems:"center",gap:4}}>
+                          <span style={{width:7,height:7,borderRadius:"50%",background:k.col,
+                            display:"inline-block"}} />
+                          {k.label} <strong style={{color:C.ink}}>{k.n}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </Card>
+            );
+          })()}
+          {/* Prior-year comparison rows */}
+          {reviewYears.length > 1 && (
+            <Card style={{padding:"14px 16px",marginBottom:8}}>
+              <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,
+                textTransform:"uppercase",letterSpacing:"0.09em",marginBottom:12}}>
+                Year on year
+              </div>
+              {(() => {
+                const maxKm = Math.max(...reviewYears.map(y => y.runKm + y.walkKm), 1);
+                return reviewYears.map(y => (
+                  <div key={y.year} style={{marginBottom:12}}>
+                    <div style={{display:"flex",justifyContent:"space-between",
+                      alignItems:"baseline",marginBottom:5}}>
+                      <span style={{fontSize:12,fontWeight:700,color:C.ink}}>
+                        {y.year}{y.year === curYear ? " (so far)" : ""}
+                      </span>
+                      <span style={{fontSize:11,color:C.inkSoft}}>
+                        {y.activeDays} active days · {y.workouts} workouts
+                      </span>
+                    </div>
+                    <div style={{display:"flex",height:9,borderRadius:5,overflow:"hidden",
+                      background:C.surfaceAlt}}>
+                      <div style={{width:((y.runKm)/maxKm*100)+"%",background:C.sky}} />
+                      <div style={{width:((y.walkKm)/maxKm*100)+"%",background:ACT.walk.col}} />
+                    </div>
+                    <div style={{display:"flex",gap:12,marginTop:4}}>
+                      <span style={{fontSize:11,color:C.sky}}>
+                        {"\u25CF"} {y.runKm.toFixed(0)} km run
+                      </span>
+                      <span style={{fontSize:11,color:ACT.walk.col}}>
+                        {"\u25CF"} {y.walkKm.toFixed(0)} km walk
+                      </span>
+                    </div>
+                    {/* Session mix for the year, same colours and order every row
+                        so the shape of a year can be compared down the column. */}
+                    {y.byKind.length > 0 && (
+                      <>
+                        <div style={{display:"flex",height:6,borderRadius:4,overflow:"hidden",
+                          background:C.surfaceAlt,marginTop:7}}>
+                          {y.byKind.map(k => (
+                            <div key={k.key} style={{width:(k.n / y.sessions * 100) + "%",
+                              background:k.col}} />
+                          ))}
+                        </div>
+                        <div style={{display:"flex",flexWrap:"wrap",gap:"3px 10px",marginTop:4}}>
+                          {y.byKind.map(k => (
+                            <span key={k.key} style={{fontSize:11,color:C.inkMuted}}>
+                              {k.label} <strong style={{color:C.inkMid}}>{k.n}</strong>
+                            </span>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ));
+              })()}
+            </Card>
+          )}
+        </div>
+      )}
       </Sheet>
 
       {/* ════ WHAT THIS FIGURE MEANS (#v4.8.0) ════ */}
@@ -7750,126 +7874,28 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
 
       </>)}
 
-      {statTab === "overview" && (<>
-      {reviewYears.length > 0 && (
-        <div>
-          <SecHead icon="trophy" label={curYear + " in Review"} />
-          {/* Current-year headline tiles */}
-          {(() => {
-            const cur = reviewYears.find(y => y.year === curYear) || reviewYears[0];
-            return (
-              <Card style={{padding:"16px 18px",marginBottom:8,
-                background:"linear-gradient(135deg," + C.sageFog + "," + C.surface + ")",
-                border:"1px solid " + C.sagePale}}>
-                <div style={{display:"flex",justifyContent:"space-between",
-                  alignItems:"baseline",marginBottom:14}}>
-                  <span style={{fontFamily:FONT.display,fontSize:20,color:C.ink}}>{cur.year}</span>
-                  <span style={{fontSize:11,color:C.sage,fontWeight:700,
-                    textTransform:"uppercase",letterSpacing:"0.1em"}}>So far</span>
-                </div>
-                <div style={{display:"flex",justifyContent:"space-between",textAlign:"center"}}>
-                  {[
-                    { v: cur.activeDays, l: "Active days" },
-                    { v: cur.sessions,   l: "Sessions" },
-                    { v: cur.runKm.toFixed(0), l: "Km run" },
-                    { v: cur.walkKm.toFixed(0), l: "Km walk" },
-                  ].map(item => (
-                    <div key={item.l} style={{flex:1}}>
-                      <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark,lineHeight:1}}>
-                        {item.v}
-                      </div>
-                      <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
-                        letterSpacing:"0.06em",marginTop:4}}>{item.l}</div>
-                    </div>
-                  ))}
-                </div>
-                {/* What those sessions were (#v46) */}
-                {cur.byKind.length > 0 && (
-                  <div style={{marginTop:16}}>
-                    <div style={{display:"flex",height:9,borderRadius:5,overflow:"hidden",
-                      background:C.surfaceAlt}}>
-                      {cur.byKind.map(k => (
-                        <div key={k.key} style={{width:(k.n / cur.sessions * 100) + "%",
-                          background:k.col}} />
-                      ))}
-                    </div>
-                    <div style={{display:"flex",flexWrap:"wrap",gap:"6px 13px",marginTop:9}}>
-                      {cur.byKind.map(k => (
-                        <span key={k.key} style={{fontSize:11,color:C.inkMid,
-                          display:"flex",alignItems:"center",gap:4}}>
-                          <span style={{width:7,height:7,borderRadius:"50%",background:k.col,
-                            display:"inline-block"}} />
-                          {k.label} <strong style={{color:C.ink}}>{k.n}</strong>
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </Card>
-            );
-          })()}
-          {/* Prior-year comparison rows */}
-          {reviewYears.length > 1 && (
-            <Card style={{padding:"14px 16px",marginBottom:8}}>
-              <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,
-                textTransform:"uppercase",letterSpacing:"0.09em",marginBottom:12}}>
-                Year on year
-              </div>
-              {(() => {
-                const maxKm = Math.max(...reviewYears.map(y => y.runKm + y.walkKm), 1);
-                return reviewYears.map(y => (
-                  <div key={y.year} style={{marginBottom:12}}>
-                    <div style={{display:"flex",justifyContent:"space-between",
-                      alignItems:"baseline",marginBottom:5}}>
-                      <span style={{fontSize:12,fontWeight:700,color:C.ink}}>
-                        {y.year}{y.year === curYear ? " (so far)" : ""}
-                      </span>
-                      <span style={{fontSize:11,color:C.inkSoft}}>
-                        {y.activeDays} active days · {y.workouts} workouts
-                      </span>
-                    </div>
-                    <div style={{display:"flex",height:9,borderRadius:5,overflow:"hidden",
-                      background:C.surfaceAlt}}>
-                      <div style={{width:((y.runKm)/maxKm*100)+"%",background:C.sky}} />
-                      <div style={{width:((y.walkKm)/maxKm*100)+"%",background:ACT.walk.col}} />
-                    </div>
-                    <div style={{display:"flex",gap:12,marginTop:4}}>
-                      <span style={{fontSize:11,color:C.sky}}>
-                        {"\u25CF"} {y.runKm.toFixed(0)} km run
-                      </span>
-                      <span style={{fontSize:11,color:ACT.walk.col}}>
-                        {"\u25CF"} {y.walkKm.toFixed(0)} km walk
-                      </span>
-                    </div>
-                    {/* Session mix for the year, same colours and order every row
-                        so the shape of a year can be compared down the column. */}
-                    {y.byKind.length > 0 && (
-                      <>
-                        <div style={{display:"flex",height:6,borderRadius:4,overflow:"hidden",
-                          background:C.surfaceAlt,marginTop:7}}>
-                          {y.byKind.map(k => (
-                            <div key={k.key} style={{width:(k.n / y.sessions * 100) + "%",
-                              background:k.col}} />
-                          ))}
-                        </div>
-                        <div style={{display:"flex",flexWrap:"wrap",gap:"3px 10px",marginTop:4}}>
-                          {y.byKind.map(k => (
-                            <span key={k.key} style={{fontSize:11,color:C.inkMuted}}>
-                              {k.label} <strong style={{color:C.inkMid}}>{k.n}</strong>
-                            </span>
-                          ))}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                ));
-              })()}
-            </Card>
-          )}
-        </div>
+      {statTab === "overview" && reviewYears.length > 0 && (
+        /* Year in Review moved into a sheet (#v4.8.1). It is the longest thing
+           on the screen and it is a once-a-year read, so it was pushing the
+           figures people check weekly below the fold. */
+        <button onClick={() => { haptic(8); setShowYear(true); }}
+          style={{width:"100%",background:"linear-gradient(135deg," + C.sageFog + "," + C.surface + ")",
+            border:"1px solid " + C.sagePale,borderRadius:13,padding:"14px 16px",
+            cursor:"pointer",fontFamily:FONT.ui,display:"flex",alignItems:"center",
+            gap:12,textAlign:"left",marginTop:20}}>
+          <div style={{width:34,height:34,borderRadius:10,background:C.surface,flexShrink:0,
+            display:"flex",alignItems:"center",justifyContent:"center"}}>
+            <Ic n="trophy" sz={15} col={C.sageDark} />
+          </div>
+          <div style={{flex:1}}>
+            <div style={{fontSize:13,fontWeight:600,color:C.ink}}>{curYear} in review</div>
+            <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
+              Your year so far, and how it compares
+            </div>
+          </div>
+          <div style={{color:C.sageLight,fontSize:20}}>{"\u203A"}</div>
+        </button>
       )}
-
-      </>)}
 
       {sessions.length === 0 && (
         <div style={{textAlign:"center",paddingTop:48}}>
@@ -8865,10 +8891,10 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
     if (importState && importState.result) {
       let sessions = importState.result.sessions;
       if (fromDate) sessions = sessions.filter(s => s.date >= fromDate);
-      onImport(sessions, mode, importState.result.series);
-      setImportState({ done: true, count: sessions.length, mode });
+      const receipt = onImport(sessions, mode, importState.result.series);
+      setImportState({ done: true, count: sessions.length, mode, receipt });
       setFromDate("");
-      setTimeout(() => setImportState(null), 1600);
+      // No auto-dismiss: the receipt is the point, and it needs reading.
     }
   }
   // How many sessions would survive the current date filter (for the live count)
@@ -9414,18 +9440,47 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
             <Btn label="Close" onClick={() => setImportState(null)} style={{marginTop:16,width:"100%"}} />
           </div>
         )}
-        {importState && importState.done && (
-          <div className="pi" style={{textAlign:"center",padding:"28px 0"}}>
-            <div style={{fontSize:48,marginBottom:10}}>{"✅"}</div>
-            <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark}}>
-              {importState.count === 0 ? "Readings added"
-                : importState.mode === "replace" ? "History replaced" : "History added"}
+        {importState && importState.done && (() => {
+          /* The receipt (#v4.8.1). An import used to flash a tick and vanish,
+             which is how a file whose readings this build couldn't parse looked
+             exactly like one that worked. Now it says what came in, what was
+             already there, and what the file didn't carry. */
+          const r = importState.receipt || {};
+          const names = { vo2:"VO2 max", restingHR:"Resting heart rate", weight:"Weigh-ins" };
+          const got = Object.keys(r.readings || {});
+          const missing = healthRecordKeys().filter(k => !(r.readings || {})[k]);
+          const kinds = Object.entries(r.kinds || {}).sort((a,b) => b[1] - a[1]);
+          const Row = ({ l, v, dim }) => (
+            <div style={{display:"flex",justifyContent:"space-between",padding:"7px 0",
+              borderBottom:"1px solid " + C.lineSoft}}>
+              <span style={{fontSize:12,color:dim ? C.inkMuted : C.inkMid}}>{l}</span>
+              <span style={{fontSize:12,fontWeight:700,color:dim ? C.inkMuted : C.ink}}>{v}</span>
             </div>
-            <div style={{fontSize:12,color:C.inkMuted,marginTop:6}}>
-              {importState.count ? importState.count + " workouts imported" : "Readings imported"}
+          );
+          return (
+            <div className="pi">
+              <div style={{textAlign:"center",padding:"8px 0 18px"}}>
+                <div style={{fontSize:40,marginBottom:8}}>{"✅"}</div>
+                <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark}}>
+                  {importState.count === 0 ? "Readings added"
+                    : importState.mode === "replace" ? "History replaced" : "Import complete"}
+                </div>
+              </div>
+              {!!r.found && <Row l="Workouts in the file" v={r.found} />}
+              {!!r.found && <Row l="Added to your history" v={r.added} />}
+              {!!r.collapsed && <Row l="Already had / duplicates" v={r.collapsed} dim />}
+              {kinds.slice(0, 6).map(([k, n]) => <Row key={k} l={"\u00A0\u00A0" + k} v={n} dim />)}
+              {got.map(k => <Row key={k} l={names[k] || k} v={r.readings[k] + " days"} />)}
+              {missing.map(k => <Row key={k} l={names[k] || k} v="not in this file" dim />)}
+              <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.55,marginTop:12}}>
+                Readings are kept and re-applied each time Cadence opens, so this
+                file only needs importing once.
+              </div>
+              <Btn label="Done" primary icon="check" style={{width:"100%",marginTop:14}}
+                onClick={() => { haptic(8); setImportState(null); }} />
             </div>
-          </div>
-        )}
+          );
+        })()}
         {importState && importState.result && importState.result.readingsOnly && (
           <div>
             {/* Readings with no workouts (#v4.7.0): nothing to replace, so one
@@ -9584,7 +9639,12 @@ function Onboarding({ onDone, scheme, setScheme }) {
 
   const lbl = (t) => (
     <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
-      letterSpacing:"0.08em",marginBottom:8}}>{t}</div>
+      letterSpacing:"0.08em",marginBottom:8}}>{t}
+      {OPTIONAL_FIELDS.test(t) && (
+        <span style={{color:C.inkMuted,fontWeight:400,letterSpacing:"0.02em",
+          textTransform:"none"}}> {"\u00B7"} optional</span>
+      )}
+    </div>
   );
   const inStyle = {
     background:C.surface,border:"1.5px solid " + C.line,borderRadius:12,
@@ -9743,6 +9803,16 @@ function Onboarding({ onDone, scheme, setScheme }) {
             background:name.trim() ? C.sage : C.sageLight,
             boxShadow:name.trim() ? "0 3px 12px " + C.sage + "66" : "none"}}>
           Continue
+        </button>
+        {/* Let people in (#v4.8.1). Five fields before you have seen anything
+           is a lot to ask on trust; weight and height are only needed by the
+           Body tab, which can ask for them when it has something to show. */}
+        <button onClick={() => { haptic(8); onDone({ firstName: "", units: "metric",
+            goals: { ...DEFAULT_GOALS } }); }}
+          style={{width:"100%",padding:"13px 0",marginTop:10,border:"none",
+            background:"transparent",fontFamily:FONT.ui,fontSize:13,
+            color:C.inkMuted,cursor:"pointer"}}>
+          Skip — I'll fill this in later
         </button>
       </div>
     </div>
@@ -10107,16 +10177,34 @@ function App() {
         });
       }
     }
-    if (mode === "replace") {
-      setUserSessions(cleanSessions(newOnes));
-    } else {
-      setUserSessions(p => {
-        // Clean the COMBINED list, not just the incoming one: that collapses
-        // copies already in the store from an earlier import, and drops the
-        // hand-logged version of anything Health now covers.
-        return cleanSessions([...p, ...newOnes]);
+    /* A receipt of what actually landed (#v4.8.1). "3,924 workouts found"
+       is not the same as "3,924 added": dedupe collapses copies you already
+       had. Reporting only the first number is how an import can look like it
+       worked while changing nothing. */
+    const receipt = { found: newOnes.length, added: 0, collapsed: 0, kinds: {}, readings: {} };
+    if (series) {
+      healthRecordKeys().forEach(k => {
+        const n = (series[k] || []).length;
+        if (n) receipt.readings[k] = n;
       });
     }
+    newOnes.forEach(s2 => { const k = actCfg(s2).label; receipt.kinds[k] = (receipt.kinds[k] || 0) + 1; });
+    const before = sessionsRef.current || userSessions || [];
+    if (mode === "replace") {
+      const out = cleanSessions(newOnes);
+      receipt.added = out.length;
+      receipt.collapsed = newOnes.length - out.length;
+      setUserSessions(out);
+    } else {
+      // Clean the COMBINED list, not just the incoming one: that collapses
+      // copies already in the store from an earlier import, and drops the
+      // hand-logged version of anything Health now covers.
+      const out = cleanSessions([...before, ...newOnes]);
+      receipt.added = out.length - before.length;
+      receipt.collapsed = newOnes.length - receipt.added;
+      setUserSessions(out);
+    }
+    return receipt;
   }
   // Wipe all of THIS user's data on this device (sessions, custom workouts,
   // body weights, hidden/deleted lists, profile). Does not touch other users.
