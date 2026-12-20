@@ -92,7 +92,8 @@ const EXPLAIN = {
         + "a session's total distance and time, never per-kilometre splits, so this is "
         + "not your quickest kilometre inside a longer run." },
   records: { title: "Personal records", how: "derived",
-    body: "The quickest time at each distance, all time, from every run logged or "
+    body: "The quickest time at each distance in the range chosen at the top of Stats, "
+        + "with your all-time best shown underneath when it's quicker. From every run logged or "
         + "imported. A run counts for a distance only if it covers the full distance: "
         + "a 5K record needs 4.8-6.2km, so a 4.5km run can never set one." },
   vo2: { title: "VO2 max", how: "measured",
@@ -1021,7 +1022,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.9";
+const APP_VERSION = "v4.10.10";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -7501,10 +7502,14 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         sessions={listSheet ? listSheet.sessions : []} />
 
       {/* ════ RECORDS (#v45) — all-time bests, out of the main scroll ════ */}
-      <Sheet open={showRecords} onClose={() => setShowRecords(false)} title="Personal records">
+      <Sheet open={showRecords} onClose={() => setShowRecords(false)}
+        title={"Personal records \u00B7 " + (range.days ? range.label : "All time")}>
         <div style={{fontSize:12,color:C.inkMuted,lineHeight:1.5,marginTop:-8,marginBottom:14}}>
-          Best ever at each distance, plus your longest run, from everything logged or
-          imported. Rides and walks are kept separate so they can't flatter a running time.
+          {range.days
+            ? "Your best at each distance, and your longest run, for " + range.phrase.replace(/^last /, "the last ")
+              + ". Change the range at the top of Stats; where your all-time best is quicker, it's shown underneath."
+            : "Best ever at each distance, plus your longest run, from everything logged or imported."}
+          {" "}Rides and walks are kept separate so they can't flatter a running time.
         </div>
         {pbs.map(b => (
           <div key={b.id} style={{display:"flex",alignItems:"center",gap:12,padding:"11px 0",
@@ -7512,12 +7517,18 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
             <div style={{width:40,fontFamily:FONT.display,fontSize:15,color:C.sageDark}}>{b.label}</div>
             <div style={{flex:1}}>
               <div style={{fontFamily:FONT.display,fontSize:17,color:C.ink,lineHeight:1}}>
-                {b.allTime ? fmtClock(b.allTime.mins) : "-"}
+                {b.inRange ? fmtClock(b.inRange.mins) : "-"}
               </div>
               <div style={{fontSize:11,color:C.inkMuted,marginTop:3}}>
-                {b.allTime ? fmtPace(b.allTime.pace) + "/km \u00B7 " + fmtDate(b.allTime.run.date)
-                           : "no full " + b.label + " logged yet"}
+                {b.inRange ? fmtPace(b.inRange.pace) + "/km \u00B7 " + fmtDate(b.inRange.run.date)
+                           : "no full " + b.label + " " + (range.days ? "in this range" : "logged yet")}
               </div>
+              {/* Range-scoped since v4.10.10 — keep the all-time best in view when it's quicker */}
+              {range.days && b.allTime && (!b.inRange || b.allTime.mins < b.inRange.mins) && (
+                <div style={{fontSize:11,color:C.sageDark,marginTop:2}}>
+                  All-time {fmtClock(b.allTime.mins) + " \u00B7 " + fmtDate(b.allTime.run.date)}
+                </div>
+              )}
             </div>
           </div>
         ))}
@@ -7526,7 +7537,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
            treatment: the figure, then pace and date underneath. (#v4.6.4) */}
         {(() => {
           let far = null;
-          for (const r of runsOnly) {
+          for (const r of rRuns) {
             if (!r.distance) continue;
             if (!far || r.distance > far.distance) far = r;
           }
@@ -7556,16 +7567,19 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         {(() => {
           // Ride rows moved to the cycling records sheet in v4.6.5.
           const rows = [
-            ["Total runs", String(runsOnly.length)],
-            ["Total run km", runsOnly.reduce((a, r) => a + (r.distance || 0), 0).toFixed(0)],
-            ["Total sessions", String(sessions.length)],
+            // Runs only (#v4.10.10). "Total sessions" counted everything — lifting,
+            // walks, rides and imported daily-stats rows — so it never squared with
+            // the run km beside it. It went; this sheet is about running.
+            ["Runs", rRuns.length.toLocaleString("en-GB")],
+            ["Run km", Math.round(rRuns.reduce((a, r) => a + (r.distance || 0), 0)).toLocaleString("en-GB")],
             // These two are measured by the Watch, not worked out from sessions,
             // so an empty row means no export has been imported — say that
             // rather than showing a dash that reads like a broken stat. (#v4.6.6)
-            ["Highest VO2 max", vo2Series.length
-              ? Math.max(...vo2Series.map(v => v.v)).toFixed(1) : "not imported"],
-            ["Lowest resting HR", rhrSeries.length
-              ? String(Math.min(...rhrSeries.map(v => v.v))) : "not imported"],
+            ["Highest VO2 max", !vo2Series.length ? "not imported"
+              : vo2InRange.length ? Math.max(...vo2InRange.map(v => v.v)).toFixed(1) : "-"],
+            ["Lowest resting HR", !rhrSeries.length ? "not imported"
+              : (() => { const r = rhrSeries.filter(x => x.date >= rangeFrom);
+                         return r.length ? String(Math.min(...r.map(v => v.v))) : "-"; })()],
           ];
           return rows.map(([l, v]) => (
             <div key={l} style={{display:"flex",justifyContent:"space-between",
@@ -7729,10 +7743,12 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       </Sheet>
 
       {/* ════ CYCLING RECORDS (#v4.6.5) — the ride equivalent of the above ════ */}
-      <Sheet open={showRideRecords} onClose={() => setShowRideRecords(false)} title="Cycling records">
+      <Sheet open={showRideRecords} onClose={() => setShowRideRecords(false)}
+        title={"Cycling records \u00B7 " + (range.days ? range.label : "All time")}>
         <div style={{fontSize:12,color:C.inkMuted,lineHeight:1.5,marginTop:-8,marginBottom:14}}>
-          Best ever on the bike, from every ride logged or imported. Runs and walks
-          are kept out, so nothing here is a running time in disguise.
+          {range.days ? "Your best on the bike for " + range.phrase.replace(/^last /, "the last ") + ", with your all-time best underneath where it's quicker."
+                      : "Best ever on the bike, from every ride logged or imported."}
+          {" "}Runs and walks are kept out, so nothing here is a running time in disguise.
         </div>
         {cyclePbs.map(b => (
           <div key={b.id} style={{display:"flex",alignItems:"center",gap:12,padding:"11px 0",
@@ -7740,18 +7756,23 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
             <div style={{width:40,fontFamily:FONT.display,fontSize:15,color:C.sageDark}}>{b.label}</div>
             <div style={{flex:1}}>
               <div style={{fontFamily:FONT.display,fontSize:17,color:C.ink,lineHeight:1}}>
-                {b.allTime ? fmtClock(b.allTime.mins) : "-"}
+                {b.inRange ? fmtClock(b.inRange.mins) : "-"}
               </div>
               <div style={{fontSize:11,color:C.inkMuted,marginTop:3}}>
-                {b.allTime ? fmtSpeed(b.allTime.speed) + " km/h \u00B7 " + fmtDate(b.allTime.run.date)
-                           : "no full " + b.label + " ride logged yet"}
+                {b.inRange ? fmtSpeed(b.inRange.speed) + " km/h \u00B7 " + fmtDate(b.inRange.run.date)
+                           : "no full " + b.label + " ride " + (range.days ? "in this range" : "logged yet")}
               </div>
+              {range.days && b.allTime && (!b.inRange || b.allTime.mins < b.inRange.mins) && (
+                <div style={{fontSize:11,color:C.sageDark,marginTop:2}}>
+                  All-time {fmtClock(b.allTime.mins) + " \u00B7 " + fmtDate(b.allTime.run.date)}
+                </div>
+              )}
             </div>
           </div>
         ))}
         {(() => {
           let far = null, quick = null;
-          for (const r of cyclesAll) {
+          for (const r of rCycles) {
             if (!r.distance) continue;
             if (!far || r.distance > far.distance) far = r;
             if (r.distance >= MIN_RIDE_KM) {
@@ -7786,11 +7807,11 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           and top speed isn't in the data at all.
         </div>
         {(() => {
-          const km = cyclesAll.reduce((a, r) => a + (r.distance || 0), 0);
-          const mins = cyclesAll.reduce((a, r) => a + (durMin(r.duration) || 0), 0);
+          const km = rCycles.reduce((a, r) => a + (r.distance || 0), 0);
+          const mins = rCycles.reduce((a, r) => a + (durMin(r.duration) || 0), 0);
           const rows = [
-            ["Total rides", String(cyclesAll.length)],
-            ["Total ride km", km.toFixed(0)],
+            ["Rides", String(rCycles.length)],
+            ["Ride km", km.toFixed(0)],
             ["Total time", fmtDur(mins)],
             ["Average speed", mins > 0 ? fmtSpeed(km / (mins / 60)) + " km/h" : "-"],
           ];
@@ -8424,7 +8445,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         </div>
         <div style={{flex:1}}>
           <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Personal records</div>
-          <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>Best ever at every distance</div>
+          <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>{range.days ? "Best at every distance \u00B7 " + range.phrase : "Best ever at every distance"}</div>
         </div>
         <div style={{color:C.sageLight,fontSize:20}}>{"\u203A"}</div>
       </button>
@@ -8553,7 +8574,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       </div>
       </>)}
 
-      {/* All-time, so it shows whether or not the range holds a ride. */}
+      {/* Always shown, even when the range holds no ride; the sheet follows the range (#v4.10.10). */}
       <button onClick={() => { haptic(8); setShowRideRecords(true); }}
         style={{width:"100%",background:C.surface,border:"1px solid " + C.line,borderRadius:13,
           padding:"13px 16px",cursor:"pointer",fontFamily:FONT.ui,display:"flex",
@@ -8564,7 +8585,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         </div>
         <div style={{flex:1}}>
           <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Cycling records</div>
-          <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>Longest, fastest and totals</div>
+          <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>Longest, fastest and totals{range.days ? " \u00B7 " + range.phrase : ""}</div>
         </div>
         <div style={{color:C.sageLight,fontSize:20}}>{"\u203A"}</div>
       </button>
