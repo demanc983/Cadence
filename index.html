@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="8acc21572d" />
+  <meta name="cadence-build" content="806ab726d6" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -41,7 +41,9 @@
     letter-spacing:0.28em; text-transform:uppercase; color:#7A9284; }
 </style>
   <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png" />
   <link rel="manifest" href="manifest.json" />
 </head>
 <body>
@@ -1070,7 +1072,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.8.2";
+const APP_VERSION = "v4.8.3";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that

@@ -11,7 +11,7 @@
 
    Bump CACHE (v2 -> v3 ...) whenever you want to force-evict everything.
 ============================================================ */
-const CACHE = "cadence-v2";
+const CACHE = "cadence-v3";   // v3: new app icon (#v4.8.3)
 
 // Same-origin shell — must stay fresh, so precache it with the HTTP cache bypassed.
 const SHELL = [
@@ -19,6 +19,8 @@ const SHELL = [
   "./index.html",
   "./manifest.json",
   "./icon-192.png",
+  "./icon-512.png",
+  "./icon.svg",
   "./apple-touch-icon.png",
 ];
 // Immutable, versioned libraries — fine to cache as-is.
