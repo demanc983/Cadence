@@ -1017,7 +1017,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.9.3";
+const APP_VERSION = "v4.9.4";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -2281,9 +2281,13 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
   // Every exercise gets a stable gi from the workout's own order (so logging keys
   // never shift), then is placed into whichever section it currently lives in —
   // secOv lets an exercise move to a different block during the session.
-  if (!w || !Array.isArray(w.sections)) return [];   // cardio has steps, not sections
-  const natural = w.sections.map(sec => sec.exercises.map(ex => ({ ...ex, gi: cur++ })));
-  const bucket = w.sections.map(() => []);
+  /* A cardio session has steps, not sections. Guard with a local rather than an
+     early return: this is component body, between hooks, and bailing out here
+     would skip the hooks below — React's "rendered more hooks than during the
+     previous render", which is a white screen of its own. */
+  const wSecs = Array.isArray(w && w.sections) ? w.sections : [];
+  const natural = wSecs.map(sec => sec.exercises.map(ex => ({ ...ex, gi: cur++ })));
+  const bucket = wSecs.map(() => []);
   natural.forEach((list, si) => list.forEach(e => {
     const t = secOv[e.gi] != null ? secOv[e.gi] : si;
     bucket[Math.max(0, Math.min(bucket.length - 1, t))].push(e);
