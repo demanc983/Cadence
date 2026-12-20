@@ -920,7 +920,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.5.2";
+const APP_VERSION = "v4.5.3";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -7325,6 +7325,69 @@ function sessionContentKey(s) {
   const dist = s.distance != null ? (+s.distance).toFixed(2) : "";
   return "c:" + s.date + "|" + kind + "|" + dist + "|" + (s.duration || "");
 }
+/* The same real activity can reach the app twice by different routes: logged by
+   hand (or pulled in by an older import) and again from Apple Health. Those are
+   not byte-identical — a hand-typed "10km run" against Health's 10.02km — so the
+   keys above never match them, and the distance is counted twice.
+
+   Health is the watch's own record and is complete for anything it tracked, so a
+   non-Health session is treated as a re-recording when, on the same day and of
+   the same kind, Health holds either a session close to it or a set of sessions
+   summing to it (one hand-logged 8km against a 5.5km + 2.5km split).
+
+   This removes entries the user may have typed, so it is never automatic: it
+   runs only from Settings, behind a confirmation that says what will go. */
+function isHealthImported(s) {
+  return !!s && typeof s.id === "string" && /^h[xs]:/.test(s.id);
+}
+function sessionKindOf(s) {
+  if (!s) return "";
+  if (s.type !== "run") return s.type || "";
+  const l = (s.label || "").toLowerCase();
+  if (/walk/.test(l)) return "walk";
+  if (/cycle|cycling|bike|ride/.test(l)) return "cycle";
+  return "run";
+}
+function sessionMins(s) {
+  const secs = durToSeconds(s && s.duration);
+  return secs ? secs / 60 : null;
+}
+function crossSourceDuplicates(list) {
+  const health = [], others = [];
+  (list || []).forEach(s => {
+    if (!s || s.type === "stats") return;
+    (isHealthImported(s) ? health : others).push(s);
+  });
+  const idx = {};
+  health.forEach(h => {
+    const k = (h.date || "") + "|" + sessionKindOf(h);
+    (idx[k] = idx[k] || []).push(h);
+  });
+  const dupes = [];
+  others.forEach(o => {
+    const peers = idx[(o.date || "") + "|" + sessionKindOf(o)];
+    if (!peers || !peers.length) return;
+    const od = o.distance, om = sessionMins(o);
+    // (a) one Health session close to this one
+    const one = peers.some(h => {
+      if (od != null && h.distance != null
+          && Math.abs(h.distance - od) <= Math.max(0.05, od * 0.015)) return true;
+      const hm = sessionMins(h);
+      if (om != null && hm != null && om > 0
+          && Math.abs(hm - om) <= Math.max(1, om * 0.02)) return true;
+      return false;
+    });
+    // (b) the day's Health sessions sum to this one
+    let sum = false;
+    if (!one && od != null && peers.length) {
+      const tot = peers.reduce((a, h) => a + (h.distance || 0), 0);
+      if (tot > 0 && Math.abs(tot - od) <= Math.max(0.3, tot * 0.04)) sum = true;
+    }
+    if (one || sum) dupes.push(o);
+  });
+  return dupes;
+}
+
 /* Collapse duplicates, keeping the earliest copy (which carries any edits).
    Returns the kept list; read .removed for how many went. */
 function dedupeSessions(list) {
@@ -7943,11 +8006,13 @@ function ProfileInput({ seedKey, seed, onCommit, type="text", placeholder, width
 }
 
 function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, setScheme,
-                          liveSessions, customWorkouts, bodyWeights, allSessions, onImport, onResetAll, onDedupe,
+                          liveSessions, customWorkouts, bodyWeights, allSessions, onImport, onResetAll,
+                          onScanDupes, onApplyDupes,
                           onHealthFile }) {
   const units = profile.units || "metric";   // "metric" | "imperial"
   const [showBackup, setShowBackup] = useState(false);
   const [dupeMsg, setDupeMsg] = useState(null);   // result of a manual duplicate sweep
+  const [dupeScan, setDupeScan] = useState(null); // {exact, cross, total} awaiting confirmation
   const [importState, setImportState] = useState(null); // null | {parsing} | {result} | {error}
   const [fromDate, setFromDate] = useState(""); // optional 'import only on/after' date
   const [resetConfirm, setResetConfirm] = useState(false);
@@ -8494,9 +8559,9 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
         <div style={{color:C.sageLight,fontSize:20}}>{"\u203A"}</div>
       </button>
 
-      {/* Manual duplicate sweep — the same pass the migration runs, but on demand
-          and reporting what it found, so a bad import can always be undone. */}
-      <button onClick={() => { haptic(8); const n = onDedupe(); setDupeMsg(n); }}
+      {/* Duplicate sweep. Exact copies go quietly; anything hand-logged that
+          matches an Apple Health activity is only removed after confirming. */}
+      <button onClick={() => { haptic(8); setDupeScan(onScanDupes()); }}
         style={{width:"100%",background:C.surface,border:"1px solid " + C.line,
           borderRadius:13,padding:"14px 16px",cursor:"pointer",fontFamily:FONT.ui,
           display:"flex",alignItems:"center",gap:13,textAlign:"left",marginTop:10}}>
@@ -8505,15 +8570,61 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           <Ic n="check" sz={16} col={C.sageDark} />
         </div>
         <div style={{flex:1}}>
-          <div style={{fontSize:13.5,fontWeight:600,color:C.ink}}>Remove duplicate sessions</div>
+          <div style={{fontSize:13.5,fontWeight:600,color:C.ink}}>Find duplicate sessions</div>
           <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
-            {dupeMsg == null ? "Collapse the same workout imported twice"
-              : dupeMsg === 0 ? "No duplicates found \u2014 totals are clean"
-              : dupeMsg + " duplicate" + (dupeMsg === 1 ? "" : "s") + " removed"}
+            {dupeMsg != null
+              ? (dupeMsg === 0 ? "Nothing removed" : dupeMsg + " session" + (dupeMsg === 1 ? "" : "s") + " removed")
+              : "The same activity counted twice inflates your totals"}
           </div>
         </div>
         <div style={{color:C.sageLight,fontSize:20}}>{"\u203A"}</div>
       </button>
+
+      <Sheet open={!!dupeScan} onClose={() => setDupeScan(null)} title="Duplicate sessions">
+        {dupeScan && dupeScan.total === 0 ? (
+          <div style={{textAlign:"center",padding:"22px 0"}}>
+            <div style={{fontFamily:FONT.display,fontSize:20,color:C.sageDark}}>Nothing to clean up</div>
+            <div style={{fontSize:12,color:C.inkMuted,marginTop:7}}>
+              No session appears twice. Your totals are counting each activity once.
+            </div>
+          </div>
+        ) : dupeScan ? (
+          <div>
+            {dupeScan.exact > 0 && (
+              <div style={{fontSize:12.5,color:C.inkMid,lineHeight:1.6,marginBottom:12}}>
+                <strong>{dupeScan.exact}</strong> exact {dupeScan.exact === 1 ? "copy" : "copies"} —
+                the same imported workout stored twice. Safe to remove.
+              </div>
+            )}
+            {dupeScan.cross > 0 && (
+              <div style={{background:C.surfaceAlt,borderRadius:12,padding:"12px 14px",
+                fontSize:12.5,color:C.inkMid,lineHeight:1.6,marginBottom:14}}>
+                <strong>{dupeScan.cross}</strong> {dupeScan.cross === 1 ? "session" : "sessions"} you
+                logged yourself (or imported earlier) that match an Apple Health activity on the same
+                day — the same run recorded twice by different routes. Removing these keeps the Apple
+                Health copy, which carries the measured distance and heart rate.
+              </div>
+            )}
+            <button onClick={() => { const n = onApplyDupes(dupeScan.cross > 0); setDupeMsg(n); setDupeScan(null); }}
+              style={{width:"100%",padding:"14px 0",border:"none",borderRadius:14,background:C.sage,
+                color:C.white,fontFamily:FONT.ui,fontSize:14.5,fontWeight:700,cursor:"pointer",
+                marginBottom:9}}>
+              Remove {dupeScan.total} duplicate{dupeScan.total === 1 ? "" : "s"}
+            </button>
+            {dupeScan.cross > 0 && dupeScan.exact > 0 && (
+              <button onClick={() => { const n = onApplyDupes(false); setDupeMsg(n); setDupeScan(null); }}
+                style={{width:"100%",padding:"12px 0",borderRadius:14,background:"transparent",
+                  color:C.inkMid,border:"1px solid " + C.line,fontFamily:FONT.ui,fontSize:13,
+                  fontWeight:600,cursor:"pointer",marginBottom:9}}>
+                Only the {dupeScan.exact} exact {dupeScan.exact === 1 ? "copy" : "copies"}
+              </button>
+            )}
+            <div style={{fontSize:10.5,color:C.inkMuted,lineHeight:1.5}}>
+              Back up first if you want a way back — Settings {"\u203A"} Back up &amp; restore.
+            </div>
+          </div>
+        ) : null}
+      </Sheet>
 
       {/* Reset all data */}
       <div style={{marginTop:8}}>
@@ -9181,11 +9292,23 @@ export default function App() {
   }
   function restoreWorkouts() { haptic(12); setHiddenWorkouts([]); }
   // Bulk import from a Health/CSV file — either merge with or replace existing logged data
-  // Manual duplicate sweep from Settings; returns how many were removed.
-  function dedupeNow() {
-    const cleaned = dedupeSessions(userSessions);
-    const n = userSessions.length - cleaned.length;
-    if (n > 0) { setUserSessions(cleaned); haptic([10, 30, 12]); }
+  /* Duplicate sweep from Settings, in two stages so nothing the user typed
+     disappears without them seeing it first.
+       scan   -> how many exact copies and how many cross-source re-recordings
+       apply  -> actually remove them                                        */
+  function scanDuplicates() {
+    const exact = userSessions.length - dedupeSessions(userSessions).length;
+    const cross = crossSourceDuplicates(dedupeSessions(userSessions)).length;
+    return { exact, cross, total: exact + cross };
+  }
+  function applyDuplicateRemoval(includeCross) {
+    let list = dedupeSessions(userSessions);
+    if (includeCross) {
+      const drop = new Set(crossSourceDuplicates(list));
+      list = list.filter(s => !drop.has(s));
+    }
+    const n = userSessions.length - list.length;
+    if (n > 0) { setUserSessions(list); haptic([10, 30, 12]); }
     return n;
   }
   function importSessions(newOnes, mode, series) {
@@ -9395,7 +9518,8 @@ export default function App() {
                 scheme={scheme} setScheme={setScheme}
                 liveSessions={userSessions} customWorkouts={customWorkouts}
                 bodyWeights={bodyWeights} allSessions={allSessions}
-                onImport={importSessions} onResetAll={resetAllData} onDedupe={dedupeNow}
+                onImport={importSessions} onResetAll={resetAllData}
+                onScanDupes={scanDuplicates} onApplyDupes={applyDuplicateRemoval}
                 onHealthFile={importHealthFromFile} />
             )}
           </div>
