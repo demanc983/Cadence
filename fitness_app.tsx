@@ -1021,7 +1021,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.0";
+const APP_VERSION = "v4.10.1";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -5802,20 +5802,8 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
       {/* ── Wordmark + greeting ── */}
       <div className="fu" style={{marginBottom:8,display:"flex",
         alignItems:"flex-start",justifyContent:"space-between"}}>
-        <div style={{display:"flex",alignItems:"center",gap:11}}>
-          <Mark sz={38} />
-          <div style={{display:"inline-block"}}>
-          <div style={{fontFamily:FONT.display,fontSize:40,color:C.ink,
-            lineHeight:1,letterSpacing:"-0.02em"}}>
-            <span style={{color:C.sageDark}}>C</span>a<span style={{color:C.sageDark}}>d</span>e<span style={{color:C.sageDark}}>n</span>c<span style={{color:C.sageDark}}>e</span>
-          </div>
-          <div style={{fontSize:11,color:C.inkSoft,marginTop:6,letterSpacing:"0.3em",
-            textTransform:"uppercase",fontWeight:500,textAlign:"center",
-            paddingLeft:"0.3em"}}>
-            Every Day
-          </div>
-          </div>
-        </div>
+        {/* The mark alone — the wordmark and tagline are gone (#v4.10.1) */}
+        <Mark sz={46} />
         <div style={{textAlign:"right",marginTop:3,maxWidth:"48%",flexShrink:1}}>
           <div style={{fontSize:15,color:C.ink,fontWeight:600,lineHeight:1.15,
             fontFamily:FONT.ui}}>
@@ -6173,7 +6161,7 @@ function ShareWorkoutSheet({ wk, onClose }) {
             <div style={{textAlign:"center",fontSize:11,color:C.inkMuted,
               marginTop:6,paddingTop:10,borderTop:"1px solid " + C.lineSoft,
               letterSpacing:"0.15em",textTransform:"uppercase"}}>
-              Cadence {"\u00B7"} Every Day
+              Cadence
             </div>
           </div>
 

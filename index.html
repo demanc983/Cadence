@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="26c61f7f3e" />
+  <meta name="cadence-build" content="6eb5ce2e40" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -35,10 +35,7 @@
     font-family:'DM Serif Display', Georgia, serif; color:#1A2420;
     background:#F8F7F4;
   }
-  #boot .wm { font-size:44px; letter-spacing:-0.02em; }
-  #boot .wm b { color:#4E7257; font-weight:normal; }
-  #boot .sub { font-family:system-ui, sans-serif; font-size:11px;
-    letter-spacing:0.28em; text-transform:uppercase; color:#7A9284; }
+  #boot .mk { width:72px; height:72px; border-radius:20px; overflow:hidden; line-height:0; }
 </style>
   <link rel="apple-touch-icon" href="apple-touch-icon.png" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
@@ -48,8 +45,12 @@
 </head>
 <body>
   <div id="boot">
-    <div class="wm"><b>C</b>a<b>d</b>e<b>n</b>c<b>e</b></div>
-    <div class="sub">Every Day</div>
+    <div class="mk"><svg width="72" height="72" viewBox="0 0 1024 1024" style="display:block">
+      <rect width="1024" height="1024" fill="#0E3B2C"/>
+      <path d="M 702.9 702.9 A 270 270 0 1 1 702.9 321.1" fill="none" stroke="#1D5A43" stroke-width="120" stroke-linecap="round"/>
+      <path d="M 702.9 702.9 A 270 270 0 1 1 374.6 279.6" fill="none" stroke="#9BEA6B" stroke-width="120" stroke-linecap="round"/>
+      <circle cx="374.6" cy="279.6" r="30" fill="#F8F7F4"/>
+    </svg></div>
   </div>
   <div id="root"></div>
   <script>
@@ -1096,7 +1097,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.0";
+const APP_VERSION = "v4.10.1";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -5877,20 +5878,8 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
       {/* ── Wordmark + greeting ── */}
       <div className="fu" style={{marginBottom:8,display:"flex",
         alignItems:"flex-start",justifyContent:"space-between"}}>
-        <div style={{display:"flex",alignItems:"center",gap:11}}>
-          <Mark sz={38} />
-          <div style={{display:"inline-block"}}>
-          <div style={{fontFamily:FONT.display,fontSize:40,color:C.ink,
-            lineHeight:1,letterSpacing:"-0.02em"}}>
-            <span style={{color:C.sageDark}}>C</span>a<span style={{color:C.sageDark}}>d</span>e<span style={{color:C.sageDark}}>n</span>c<span style={{color:C.sageDark}}>e</span>
-          </div>
-          <div style={{fontSize:11,color:C.inkSoft,marginTop:6,letterSpacing:"0.3em",
-            textTransform:"uppercase",fontWeight:500,textAlign:"center",
-            paddingLeft:"0.3em"}}>
-            Every Day
-          </div>
-          </div>
-        </div>
+        {/* The mark alone — the wordmark and tagline are gone (#v4.10.1) */}
+        <Mark sz={46} />
         <div style={{textAlign:"right",marginTop:3,maxWidth:"48%",flexShrink:1}}>
           <div style={{fontSize:15,color:C.ink,fontWeight:600,lineHeight:1.15,
             fontFamily:FONT.ui}}>
@@ -6248,7 +6237,7 @@ function ShareWorkoutSheet({ wk, onClose }) {
             <div style={{textAlign:"center",fontSize:11,color:C.inkMuted,
               marginTop:6,paddingTop:10,borderTop:"1px solid " + C.lineSoft,
               letterSpacing:"0.15em",textTransform:"uppercase"}}>
-              Cadence {"\u00B7"} Every Day
+              Cadence
             </div>
           </div>
 
