@@ -1017,7 +1017,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.9.2";
+const APP_VERSION = "v4.9.3";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -2281,6 +2281,7 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
   // Every exercise gets a stable gi from the workout's own order (so logging keys
   // never shift), then is placed into whichever section it currently lives in —
   // secOv lets an exercise move to a different block during the session.
+  if (!w || !Array.isArray(w.sections)) return [];   // cardio has steps, not sections
   const natural = w.sections.map(sec => sec.exercises.map(ex => ({ ...ex, gi: cur++ })));
   const bucket = w.sections.map(() => []);
   natural.forEach((list, si) => list.forEach(e => {
@@ -2401,7 +2402,7 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
   const [checked,   setChecked]    = useState({});
   const [weights,   setWeights]    = useState({});
   const [collapsed, setCollapsed]  = useState(() =>
-    Object.fromEntries(w.sections.map((s, i) => [i, !!s.collapsed]))
+    Object.fromEntries((w.sections || []).map((s, i) => [i, !!s.collapsed]))
   );
   const [showTimer, setShowTimer]  = useState(false);
   const [showDone,  setShowDone]   = useState(false);
@@ -4855,7 +4856,7 @@ function buildWkSections(text) {
 function workoutToText(wk) {
   if (!wk || !wk.sections) return "";
   const lines = [];
-  wk.sections.forEach(sec => {
+  (wk.sections || []).forEach(sec => {
     lines.push(sec.title + ":");
     sec.exercises.forEach(ex => {
       let l = ex.name;
@@ -5576,9 +5577,11 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
                       <ActIcon kind={workoutIconKind(wk)} sz={21} />
                     </div>
                     <div style={{flex:1,minWidth:0}}>
-                      <div style={{fontSize:15,fontWeight:600,color:C.ink}}>{wk.label}</div>
+                      <div style={{fontSize:15,fontWeight:600,color:C.ink}}>{wk.name || wk.label}</div>
                       <div style={{fontSize:11,color:C.inkMuted,marginTop:2}}>
-                        {wk.sections.reduce((a,s) => a + s.exercises.length, 0)} exercises
+                        {wk.cardio
+                          ? (wk.steps || []).length + " steps"
+                          : (wk.sections || []).reduce((a,s) => a + s.exercises.length, 0) + " exercises"}
                       </div>
                     </div>
                     <div style={{color:C.sageLight,fontSize:17}}>{"\u203A"}</div>
@@ -6131,7 +6134,7 @@ function WorkoutLibrarySheet({ open, onClose, hidden, onAdd }) {
             letterSpacing:"0.06em",marginBottom:9}}>{folder.label}</div>
           {items.map(wk => {
             const inList = !hiddenSet.has(wk.id);
-            const exN = wk.sections.reduce((a, s) => a + s.exercises.length, 0);
+            const exN = (wk.sections || []).reduce((a, s) => a + s.exercises.length, 0);
             return (
               <div key={wk.id} style={{display:"flex",alignItems:"center",gap:11,padding:"10px 12px",
                 background:C.surface,border:"1px solid " + C.lineSoft,borderRadius:12,marginBottom:8}}>
@@ -7124,7 +7127,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   workouts.forEach(wk => {
     const def = wks[wk.workoutId]; if (!def) return;
     const names = [];
-    def.sections.forEach(s => s.exercises.forEach(e => names.push(e.name)));
+    (def.sections || []).forEach(s => (s.exercises || []).forEach(e => names.push(e.name)));
     Object.entries(wk.weights || {}).forEach(([k, kg]) => {
       const gi = +String(k).split("-")[0];          // "gi" or "gi-si" -> gi
       const name = names[gi];
@@ -10872,8 +10875,12 @@ export default function App() {
                   {incomingWk.label}
                 </div>
                 <div style={{fontSize:12,color:C.inkMuted,marginTop:3}}>
-                  {incomingWk.sections.reduce((a, s) => a + s.exercises.length, 0)} exercises
-                  {" \u00B7 "}{incomingWk.sections.length} section{incomingWk.sections.length === 1 ? "" : "s"}
+                  {incomingWk.cardio
+                    ? (incomingWk.steps || []).length + " steps \u00B7 "
+                      + (incomingWk.cardio === "cycle" ? "ride" : incomingWk.cardio)
+                    : (incomingWk.sections || []).reduce((a, s) => a + s.exercises.length, 0) + " exercises"
+                      + " \u00B7 " + (incomingWk.sections || []).length
+                      + " section" + ((incomingWk.sections || []).length === 1 ? "" : "s")}
                 </div>
               </div>
             </div>
