@@ -920,7 +920,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.6.2";
+const APP_VERSION = "v4.6.3";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -5900,7 +5900,13 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
 /* A compact trend line for a measured series ([{date,v}]). Shows the latest
    reading, the change across the window and, optionally, a target line — so a
    number like VO2 max reads as a direction of travel rather than a bare digit. */
-function Trend({ series, label, col, target, decimals = 0, lowerBetter }) {
+/* `value` / `deltaValue` let the caller supply the headline figure instead of
+   using the newest point. Use them when each point is a separate effort rather
+   than a running measurement: the newest run's pace is in every range, so it
+   never changes when you switch range, while the range average does. `fmt`
+   formats both the headline and the delta (e.g. minutes as m:ss). (#v4.6.3) */
+function Trend({ series, label, col, target, decimals = 0, lowerBetter,
+                 value, deltaValue, fmt, note }) {
   if (!series || series.length < 2) return null;
   const vals = series.map(p => p.v);
   let lo = Math.min(...vals), hi = Math.max(...vals);
@@ -5912,23 +5918,31 @@ function Trend({ series, label, col, target, decimals = 0, lowerBetter }) {
   const y = v => H - ((v - lo) / (hi - lo)) * H;
   const pts = series.map((p, i) => x(i).toFixed(1) + "," + y(p.v).toFixed(1)).join(" ");
   const first = vals[0], last = vals[vals.length - 1];
-  const delta = +(last - first).toFixed(decimals);
+  const shown = value != null ? value : last;
+  const rawDelta = deltaValue != null ? deltaValue : last - first;
+  const delta = +rawDelta.toFixed(decimals);
   const good = lowerBetter ? delta < 0 : delta > 0;
+  const fmtV = fmt || (v => v.toFixed(decimals));
+  // A delta in m:ss needs its own sign; fmtPace would swallow the minus.
+  const fmtD = d => (d > 0 ? "+" : d < 0 ? "\u2212" : "") + fmtV(Math.abs(d));
   return (
     <Card style={{padding:"13px 15px",marginBottom:8}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:8}}>
         <span style={{fontSize:10,fontWeight:600,color:C.inkSoft,
           textTransform:"uppercase",letterSpacing:"0.08em"}}>{label}</span>
         <span style={{display:"flex",alignItems:"baseline",gap:7}}>
-          <span style={{fontFamily:FONT.display,fontSize:19,color:col}}>{last.toFixed(decimals)}</span>
+          <span style={{fontFamily:FONT.display,fontSize:19,color:col}}>{fmtV(shown)}</span>
           {delta !== 0 && (
             <span style={{fontSize:10.5,fontWeight:700,
               color:good ? C.sageDark : C.inkMuted}}>
-              {delta > 0 ? "+" : ""}{delta.toFixed(decimals)}
+              {fmtD(delta)}
             </span>
           )}
         </span>
       </div>
+      {note && (
+        <div style={{fontSize:9.5,color:C.inkMuted,marginTop:-4,marginBottom:8}}>{note}</div>
+      )}
       <svg width="100%" height={H} viewBox={"0 0 " + W + " " + H} preserveAspectRatio="none"
         style={{display:"block",overflow:"visible"}}>
         {target != null && (
@@ -5942,7 +5956,9 @@ function Trend({ series, label, col, target, decimals = 0, lowerBetter }) {
       <div style={{display:"flex",justifyContent:"space-between",fontSize:9,
         color:C.inkMuted,marginTop:6}}>
         <span>{fmtDate(series[0].date)}</span>
-        {target != null && <span style={{color:C.sage,fontWeight:600}}>target {target}</span>}
+        {target != null && (
+          <span style={{color:C.sage,fontWeight:600}}>target {fmt ? fmtV(target) : target}</span>
+        )}
         <span>{fmtDate(series[series.length - 1].date)}</span>
       </div>
     </Card>
@@ -7156,15 +7172,35 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           icon="run" col={C.sky} sub={longestRun ? "km" : null} />
       </div>
 
-      {/* Pace trend at the distances actually run */}
+      {/* Pace trend at the distances actually run. The headline is the range's
+         average pace — total time over total distance, so a long run counts for
+         more than a short one — not the newest run, which sits in every range
+         and so never changed when you switched range. The delta compares the
+         newer half of the range with the older half. (#v4.6.3) */}
       {(() => {
-        const pts = rRuns.filter(r => r.distance >= 3 && durMin(r.duration))
-          .map(r => ({ date: r.date, v: +(durMin(r.duration) / r.distance).toFixed(2) }))
+        const runs = rRuns.filter(r => r.distance >= 3 && durMin(r.duration))
+          .map(r => ({ date: r.date, km: r.distance, mins: durMin(r.duration),
+                       v: +(durMin(r.duration) / r.distance).toFixed(2) }))
           .filter(p => p.v >= MIN_PACE && p.v < 12)
           .sort((a, b) => (a.date < b.date ? -1 : 1));
-        if (pts.length < 2) return null;
-        return <Trend series={pts} label="Pace per km (runs 3km+)" col={C.sageDark}
-          decimals={2} lowerBetter />;
+        if (runs.length < 2) return null;
+        const paceOf = list => {
+          const km = list.reduce((a, r) => a + r.km, 0);
+          return km > 0 ? list.reduce((a, r) => a + r.mins, 0) / km : null;
+        };
+        const avg = paceOf(runs);
+        // Half-on-half only once there are enough runs for it to mean anything.
+        let d = null;
+        if (runs.length >= 6) {
+          const cut = Math.floor(runs.length / 2);
+          const older = paceOf(runs.slice(0, cut)), newer = paceOf(runs.slice(cut));
+          if (older != null && newer != null) d = newer - older;
+        }
+        return <Trend series={runs.map(r => ({ date: r.date, v: r.v }))}
+          label={"Avg pace /km \u00b7 " + (range.days ? range.label.toLowerCase() : "all time")}
+          note={runs.length + " runs of 3km+" + (d == null ? "" : " \u00b7 newer half vs older")}
+          col={C.sageDark} decimals={2} lowerBetter
+          value={avg} deltaValue={d == null ? 0 : d} fmt={fmtPace} />;
       })()}
 
       <SecHead icon="run" label="Activity" />
