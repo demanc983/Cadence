@@ -1017,7 +1017,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.9.5";
+const APP_VERSION = "v4.9.6";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -6246,15 +6246,21 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
                   </span>
                 )}
               </div>
+              {/* A cardio row says what the session IS — how far, how long.
+                 The step count and whether it has been done yet are bookkeeping
+                 and were crowding out the thing you pick a session by. (#v4.9.6) */}
               <div style={{fontSize:11,color:C.inkMuted,marginTop:2}}>
-                {wk.cardio
-                  ? (() => { const t = cardioTotal(wk.steps, wk.cardio);
-                      return [t.km ? (wk.cardio === "swim" ? Math.round(t.km*1000)+"m" : t.km.toFixed(1)+"km") : null,
-                              t.mins ? Math.round(t.mins)+" min" : null,
-                              (wk.steps || []).length + " steps"].filter(Boolean).join(" \u00B7 "); })()
-                  : (wk.sections || []).reduce((a, s) => a + s.exercises.length, 0) + " exercises"}
-                {cnt > 0 ? " \u00B7 " + cnt + "x done" : " \u00B7 New"}
-                {last ? " \u00B7 last " + fmtDate(last.date) : ""}
+                {wk.cardio ? (() => {
+                    const t = cardioTotal(wk.steps, wk.cardio);
+                    const dist = t.km
+                      ? (wk.cardio === "swim" ? Math.round(t.km * 1000) + "m" : t.km.toFixed(2) + "km")
+                      : null;
+                    const time = t.mins ? Math.round(t.mins) + " min" : null;
+                    return [dist, time].filter(Boolean).join(" \u00B7 ") || "No steps yet";
+                  })()
+                  : (wk.sections || []).reduce((a, s) => a + s.exercises.length, 0) + " exercises"
+                    + (cnt > 0 ? " \u00B7 " + cnt + "x done" : " \u00B7 New")
+                    + (last ? " \u00B7 last " + fmtDate(last.date) : "")}
               </div>
             </div>
           </div>
