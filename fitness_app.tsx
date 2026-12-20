@@ -920,7 +920,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.6.6";
+const APP_VERSION = "v4.7.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -7818,6 +7818,34 @@ function mergeSeries(a, b) {
   (b || []).forEach(x => { if (x && x.date) by[x.date] = x.v; });
   return Object.keys(by).sort().map(d => ({ date: d, v: by[d] }));
 }
+
+/* ── HEALTH ARCHIVE (#v4.7.0) ──────────────────────────────────────────────
+   Every measured reading an import reads is kept here, and re-applied on
+   each launch. One import is still needed to seed it — iOS gives a web app
+   no way to read Health itself, or to re-open a file it has already seen —
+   but after that the readings are the app's own, and nothing short of a
+   restore from an older backup can lose them.
+
+   The archive also records WHICH record types the importer understood when
+   it ran. That is how the app knows a later version could read more from an
+   export than the last import did, instead of the extra data going missing
+   without a word, which is exactly what happened between v4.4.0 and v4.5.0.
+
+   Stored as [date, value] pairs rather than {date, v} objects: same data,
+   roughly half the characters, and localStorage is a few MB in Safari. */
+const HEALTH_ARCHIVE_KEY = "logit_v1_health_archive";
+const packSeries   = list => (list || []).map(x => [x.date, x.v]);
+const unpackSeries = list => (list || [])
+  .filter(p => Array.isArray(p) && p.length === 2 && p[0])
+  .map(p => ({ date: p[0], v: p[1] }));
+// What this build's importer can read. Compared against the archive's own
+// list, so adding a record type is enough — there is no version to bump.
+const healthRecordKeys = () => HEALTH_RECORDS.map(r => r.key).sort();
+// Record types this build understands that the last import did not.
+function archiveGaps(archive) {
+  const had = new Set((archive && archive.keys) || []);
+  return healthRecordKeys().filter(k => !had.has(k));
+}
 function kindToSession(kind, { date, distance, durationMin, calories, avgHR }, idx) {
   const isRunLike = kind === "run" || kind === "walk";
   const isCycle   = kind === "cycle";
@@ -8417,7 +8445,7 @@ function ProfileInput({ seedKey, seed, onCommit, type="text", placeholder, width
 function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, setScheme,
                           liveSessions, customWorkouts, bodyWeights, allSessions, onImport, onResetAll,
                           onScanDupes, onApplyDupes,
-                          onHealthFile }) {
+                          healthArchive, onHealthFile }) {
   const units = profile.units || "metric";   // "metric" | "imperial"
   const [showBackup, setShowBackup] = useState(false);
   const [dupeMsg, setDupeMsg] = useState(null);   // result of a manual duplicate sweep
@@ -8576,15 +8604,22 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
     if (isXML) {
       const res = await parseHealthXMLStreamed(file, pct => setImportState({ parsing: true, name, pct }));
       if (res.error) { setImportState({ error: res.error }); return; }
-      if (!res.sessions.length) {
+      /* A file with readings but no workouts used to be refused (#v4.7.0).
+         Now that measured VO2 max, resting heart rate and weigh-ins matter,
+         a measurements-only export is a perfectly good import: it carries no
+         sessions, so it is always merged and can't disturb your history. */
+      const measured = res.series
+        ? healthRecordKeys().reduce((n, k) => n + ((res.series[k] || []).length), 0) : 0;
+      if (!res.sessions.length && !measured) {
         setImportState({ error: res.sawHealthData
-          ? "That is a Health export, but it contains no workouts — only daily figures like steps and heart rate."
+          ? "That is a Health export, but it contains no workouts or measurements Cadence can use."
           : "No workouts found in that file. From a Health export, pick export.xml (not export_cda.xml)." });
         return;
       }
       const counts = {};
       res.sessions.forEach(s => { const k = actCfg(s).label; counts[k] = (counts[k] || 0) + 1; });
-      setImportState({ result: { sessions: res.sessions, counts, series: res.series } });
+      setImportState({ result: { sessions: res.sessions, counts, series: res.series,
+                                 measured, readingsOnly: !res.sessions.length } });
       return;
     }
 
@@ -8968,6 +9003,49 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
         <div style={{color:C.sageLight,fontSize:20}}>{"\u203A"}</div>
       </button>
 
+      {/* What the last import couldn't read (#v4.7.0). Between v4.4.0 and v4.5.0
+         the importer learned to read VO2 max, resting heart rate and weigh-ins,
+         and nothing said so — the readings were in the export and went in the
+         bin. An import only ever reads a file once, so the app compares what
+         this build understands against what the archive says was read, and
+         asks when the two differ. */}
+      {(() => {
+        const gaps = archiveGaps(healthArchive);
+        if (!gaps.length) return null;
+        const seeded = healthArchive && healthArchive.at;
+        // Don't nag someone who has never imported anything — there is no
+        // export of theirs for the app to be missing readings from.
+        if (!seeded && !(liveSessions || []).some(isHealthImported)) return null;
+        const names = { vo2: "VO2 max", restingHR: "resting heart rate", weight: "weigh-ins" };
+        const list = gaps.map(k => names[k] || k);
+        const phrase = list.length > 1
+          ? list.slice(0, -1).join(", ") + " and " + list[list.length - 1]
+          : list[0];
+        return (
+          <button onClick={() => { haptic(8); importRef.current && importRef.current.click(); }}
+            style={{width:"100%",background:C.sageFog,border:"1px solid " + C.sagePale,
+              borderRadius:13,padding:"13px 16px",cursor:"pointer",fontFamily:FONT.ui,
+              display:"flex",alignItems:"center",gap:13,textAlign:"left",marginTop:10}}>
+            <div style={{width:38,height:38,borderRadius:11,background:C.surface,
+              display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+              <Ic n="hr" sz={16} col={C.sageDark} />
+            </div>
+            <div style={{flex:1}}>
+              <div style={{fontSize:13.5,fontWeight:600,color:C.ink}}>
+                {seeded ? "This version reads more" : "Measurements not imported yet"}
+              </div>
+              <div style={{fontSize:11,color:C.inkMid,marginTop:2,lineHeight:1.45}}>
+                {(seeded
+                  ? "Your last import didn't pick up " + phrase + ". "
+                  : "Your " + phrase + " are in a Health export, but haven't been read in. ")
+                  + "Import export.xml once and Cadence keeps them from then on."}
+              </div>
+            </div>
+            <div style={{color:C.sageLight,fontSize:20}}>{"\u203A"}</div>
+          </button>
+        );
+      })()}
+
       {/* Duplicate sweep. Exact copies go quietly; anything hand-logged that
           matches an Apple Health activity is only removed after confirming. */}
       <button onClick={() => { haptic(8); setDupeScan(onScanDupes()); }}
@@ -9116,14 +9194,29 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           <div className="pi" style={{textAlign:"center",padding:"28px 0"}}>
             <div style={{fontSize:48,marginBottom:10}}>{"✅"}</div>
             <div style={{fontFamily:FONT.display,fontSize:22,color:C.sageDark}}>
-              {importState.mode === "replace" ? "History replaced" : "History added"}
+              {importState.count === 0 ? "Readings added"
+                : importState.mode === "replace" ? "History replaced" : "History added"}
             </div>
             <div style={{fontSize:12,color:C.inkMuted,marginTop:6}}>
-              {importState.count} workouts imported
+              {importState.count ? importState.count + " workouts imported" : "Readings imported"}
             </div>
           </div>
         )}
-        {importState && importState.result && (
+        {importState && importState.result && importState.result.readingsOnly && (
+          <div>
+            {/* Readings with no workouts (#v4.7.0): nothing to replace, so one
+               button, and no date filter — a measurement's date is the point. */}
+            <div style={{fontSize:12.5,color:C.inkMid,lineHeight:1.6,marginBottom:14}}>
+              No workouts in this file, but it carries{" "}
+              <strong>{importState.result.measured} measured readings</strong> —
+              VO2 max, resting heart rate and weigh-ins. Your logged sessions are
+              left exactly as they are.
+            </div>
+            <Btn label="Add readings" primary icon="check"
+              onClick={() => doImport("merge")} style={{width:"100%"}} />
+          </div>
+        )}
+        {importState && importState.result && !importState.result.readingsOnly && (
           <div>
             <div style={{fontSize:12.5,color:C.inkMid,lineHeight:1.6,marginBottom:14}}>
               Found <strong>{importState.result.sessions.length} workouts</strong> in this file:
@@ -9497,6 +9590,7 @@ export default function App() {
   const [deletedIds,     setDeletedIds]     = usePersist("logit_v1_deleted_sessions", []);
   const [bodyWeights,    setBodyWeights]    = usePersist("logit_v1_bw",        []);
   const [healthSeries,   setHealthSeries]   = usePersist("logit_v1_health_series", null); // measured VO2 / resting HR (#v45)
+  const [healthArchive,  setHealthArchive]  = usePersist(HEALTH_ARCHIVE_KEY, null); // kept readings, re-applied each launch (#v4.7.0)
   const [customWorkouts, setCustomWorkouts] = usePersist("logit_v1_custom_wk", {});
   const [hiddenWorkouts, setHiddenWorkouts] = usePersist("logit_v1_hidden_wk", []);
   const [themeMode,    setThemeMode]    = usePersist("logit_v1_theme", "auto"); // light | dark | auto
@@ -9535,6 +9629,40 @@ export default function App() {
     || bodyWeights.length > 0 || Object.keys(profile).length > 0;
   const showOnboarding = !onboarded && !hasData;
   useEffect(() => { if (!onboarded && hasData) setOnboarded(true); }, []);
+
+  /* Re-apply the health archive on launch (#v4.7.0). Measured readings are the
+     one thing the app cannot work out for itself, so once an import has put
+     them in the archive they are re-applied every time the app opens: a schema
+     bump, a cleared series or a later build that reads the archive differently
+     can no longer leave VO2 max and resting heart rate blank.
+
+     Idempotent by construction — mergeSeries is keyed by date — and it writes
+     only when something is actually missing, so a normal launch is a no-op. */
+  useEffect(() => {
+    const A = healthArchive;
+    if (!A || !A.s) return;
+    const arcVo2 = unpackSeries(A.s.vo2), arcRhr = unpackSeries(A.s.restingHR);
+    if (arcVo2.length || arcRhr.length) {
+      setHealthSeries(p => {
+        const vo2 = mergeSeries(p && p.vo2, arcVo2);
+        const restingHR = mergeSeries(p && p.restingHR, arcRhr);
+        const same = p && (p.vo2 || []).length === vo2.length
+                       && (p.restingHR || []).length === restingHR.length;
+        return same ? p : { vo2, restingHR };
+      });
+    }
+    const arcW = unpackSeries(A.s.weight);
+    if (arcW.length) {
+      setBodyWeights(p => {
+        const byDate = {};
+        (p || []).forEach(w => { if (w && w.date) byDate[w.date] = w; });
+        let added = 0;
+        // A weigh-in typed by hand still wins for its day.
+        arcW.forEach(w => { if (!byDate[w.date]) { byDate[w.date] = { date: w.date, weight: w.v }; added++; } });
+        return added ? Object.keys(byDate).sort().map(d => byDate[d]) : p;
+      });
+    }
+  }, []);
 
   // "Add to Home Screen" hint (polish): iOS Safari, not already installed, not dismissed.
   const isIOS = typeof navigator !== "undefined" && /iphone|ipad|ipod/i.test(navigator.userAgent || "");
@@ -9733,6 +9861,18 @@ export default function App() {
           restingHR: mergeSeries(p && p.restingHR, series.restingHR),
         }));
       }
+      /* Keep every reading this import could see, merged with whatever earlier
+         imports left, so the app can re-apply them on its own from now on.
+         Weight goes in too: the archive is the record of what was READ, while
+         bodyWeights is what is SHOWN, where a hand-typed weigh-in wins. */
+      setHealthArchive(p => {
+        const out = { v: 1, at: todayISO(), keys: healthRecordKeys(), s: {} };
+        healthRecordKeys().forEach(k => {
+          out.s[k] = packSeries(mergeSeries(
+            unpackSeries(p && p.s && p.s[k]), series[k]));
+        });
+        return out;
+      });
       if (series.weight && series.weight.length) {
         setBodyWeights(p => {
           const byDate = {};
@@ -9930,6 +10070,7 @@ export default function App() {
                 bodyWeights={bodyWeights} allSessions={allSessions}
                 onImport={importSessions} onResetAll={resetAllData}
                 onScanDupes={scanDuplicates} onApplyDupes={applyDuplicateRemoval}
+                healthArchive={healthArchive}
                 onHealthFile={importHealthFromFile} />
             )}
           </div>
