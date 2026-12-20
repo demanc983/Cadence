@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="e67892a6c2" />
+  <meta name="cadence-build" content="2aa58f7700" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -1097,7 +1097,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.4";
+const APP_VERSION = "v4.10.5";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -7060,7 +7060,8 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const thisMonthShort = new Date().toLocaleDateString("en-GB", { month: "short" });
 
   // This month at a glance
-  const monthSessions = sessions.filter(s => (s.date || "").startsWith(monthISO));
+  // Activities only, as everywhere on this screen — daily-stats rows are not sessions
+  const monthSessions = sessions.filter(s => s.type !== "stats" && (s.date || "").startsWith(monthISO));
   const monthSummary = {
     sessions: monthSessions.length,
     workouts: monthSessions.filter(s => s.type === "workout" || s.type === "strength").length,
@@ -7108,17 +7109,31 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
      Everything below reads from the chosen window rather than all time. A
      fastest-ever number can only ratchet up, so it stops moving and stops
      meaning anything; "best in the last 90 days" responds to training. */
+  /* The year range is the calendar year so far, not the last 365 days
+     (#v4.10.5). As a rolling year it disagreed with Year in Review for no
+     reason a person could see — "Year" read 561 sessions against 2026's 551,
+     the difference being last December. Now it is labelled with the year
+     itself and counts exactly what Year in Review counts. */
+  const thisYear = new Date().getFullYear();
+  const ytdDays = Math.max(1, Math.floor((Date.now() - new Date(thisYear, 0, 1).getTime()) / 86400000) + 1);
   const RANGES = [
-    { id: "4w",  label: "4 weeks", days: 28 },
-    { id: "3m",  label: "3 months", days: 91 },
-    { id: "1y",  label: "Year",    days: 365 },
-    { id: "all", label: "All",     days: null },
+    { id: "4w",  label: "4 weeks",          days: 28,      phrase: "last 4 weeks" },
+    { id: "3m",  label: "3 months",         days: 91,      phrase: "last 3 months" },
+    { id: "1y",  label: String(thisYear),   days: ytdDays, phrase: thisYear + " so far",
+      from: thisYear + "-01-01" },
+    { id: "all", label: "All",              days: null,    phrase: "all time" },
   ];
   const range = RANGES.find(r => r.id === rangeId) || RANGES[1];
-  const rangeFrom = range.days
-    ? localISO(new Date(Date.now() - range.days * 86400000)) : "0000-01-01";
+  const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
+  const rangeFrom = range.from
+    || (range.days ? localISO(new Date(Date.now() - range.days * 86400000)) : "0000-01-01");
   const inRange = s => (s.date || "") >= rangeFrom;
-  const rSessions = sessions.filter(inRange);
+  /* Activities only (#v4.10.5). Imported daily figures — steps, energy —
+     are stored as sessions of type "stats" so the calendar can show them,
+     but they are not things you did. Counting them put 317 extra "sessions"
+     into this year and pushed Sessions / wk to 14. Year in Review already
+     left them out; now everything on this screen does. */
+  const rSessions = sessions.filter(s => s.type !== "stats" && inRange(s));
   const rRuns     = runsOnly.filter(inRange);
   const rWalks    = walks.filter(inRange);
   const rCycles   = cyclesAll.filter(inRange);
@@ -7813,7 +7828,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         Your Stats
       </div>
       <div style={{fontSize:11,color:C.inkMuted,marginBottom:14}}>
-        {range.days ? "Last " + range.label.toLowerCase() : rangeLabel + " \u2013 present"}
+        {range.days ? cap(range.phrase) : rangeLabel + " \u2013 present"}
       </div>
 
       {/* ════ RANGE (#v45) — drives every number below ════ */}
@@ -7932,7 +7947,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       <Card style={{padding:"15px 17px",marginBottom:8}}>
         <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
           letterSpacing:"0.09em",marginBottom:12}}>
-          {range.days ? "Last " + range.label.toLowerCase() : "All time"}
+          {cap(range.phrase)}
         </div>
         <div style={{display:"flex",justifyContent:"space-between",textAlign:"center"}}>
           {[
@@ -8174,7 +8189,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       <SecHead icon="dumbbell" label="Workouts" first />
       <div style={{display:"flex",gap:8,marginBottom:8}}>
         <Card onClick={() => setListSheet({
-            title: (range.days ? "Last " + range.label.toLowerCase() : "All sessions")
+            title: (range.days ? cap(range.phrase) : "All sessions")
                    + " (" + rSessions.length + ")",
             sessions: rSessions })}
           style={{flex:1,padding:"13px 8px",textAlign:"center",cursor:"pointer",
@@ -8264,7 +8279,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         return (
           <Card style={{padding:"14px 16px",marginBottom:8}}>
             <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
-              letterSpacing:"0.09em",marginBottom:12}}>Muscle focus · {range.days ? "last " + range.label.toLowerCase() : "all time"}</div>
+              letterSpacing:"0.09em",marginBottom:12}}>Muscle focus · {range.phrase}</div>
             {MUSCLE_ORDER.map(m => (
               <div key={m} style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}>
                 <span style={{fontSize:11,color:C.inkMid,width:64,flexShrink:0}}>{m}</span>
@@ -8468,7 +8483,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           if (older != null && newer != null) d = newer - older;
         }
         return <Trend series={runs.map(r => ({ date: r.date, v: r.v }))}
-          label={"Avg pace /km \u00b7 " + (range.days ? range.label.toLowerCase() : "all time")}
+          label={"Avg pace /km \u00b7 " + range.phrase}
           note={runs.length + " runs of 3km+" + (d == null ? "" : " \u00b7 newer half vs older")}
           col={C.sageDark} decimals={2} lowerBetter
           value={avg} deltaValue={d == null ? 0 : d} fmt={fmtPace}
@@ -8526,7 +8541,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         <Card style={{padding:"16px 18px",marginBottom:8,marginTop:4}}>
           <div style={{fontSize:13,color:C.inkMid,lineHeight:1.55}}>
             {cyclesAll.length
-              ? "No rides in the last " + (range.label || "").toLowerCase() + ". Your "
+              ? "No rides in " + range.phrase.replace(/^last /, "the last ") + ". Your "
                 + cyclesAll.length + " logged rides sit further back \u2014 widen the range "
                 + "above, or open the records below."
               : "No rides logged yet."}
@@ -8603,7 +8618,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           if (older != null && newer != null) d = newer - older;
         }
         return <Trend series={rides.map(r => ({ date: r.date, v: r.v }))}
-          label={"Avg speed km/h \u00b7 " + (range.days ? range.label.toLowerCase() : "all time")}
+          label={"Avg speed km/h \u00b7 " + range.phrase}
           note={rides.length + " rides of 2km+" + (d == null ? "" : " \u00b7 newer half vs older")}
           col={ACT.cycle.col} decimals={1}
           value={spOf(rides)} deltaValue={d == null ? 0 : d} fmt={fmtSpeed}
