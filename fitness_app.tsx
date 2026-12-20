@@ -1021,7 +1021,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.9.8";
+const APP_VERSION = "v4.10.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -1515,6 +1515,27 @@ function Btn({ label, onClick, primary, small, full, icon, health, disabled, sty
       {icon && <Ic n={icon} sz={15} col={textCol} />}
       {label}
     </button>
+  );
+}
+
+/* The Cadence mark (#v4.9.9). Same geometry as icon.svg, inline so it costs
+   no request and stays sharp at any size. Fixed brand colours on purpose —
+   it is the logo, not themed furniture. */
+function Mark({ sz = 34, radius }) {
+  /* The rounding lives on a wrapper: border-radius on an <svg> does not
+     reliably clip its own painted content. */
+  return (
+    <div style={{width:sz, height:sz, flexShrink:0, overflow:"hidden",
+      borderRadius:radius == null ? sz * 0.28 : radius, lineHeight:0}}>
+    <svg width={sz} height={sz} viewBox="0 0 1024 1024" style={{display:"block"}}>
+      <rect width="1024" height="1024" fill="#0E3B2C" />
+      <path d="M 702.9 702.9 A 270 270 0 1 1 702.9 321.1" fill="none"
+        stroke="#1D5A43" strokeWidth="120" strokeLinecap="round" />
+      <path d="M 702.9 702.9 A 270 270 0 1 1 374.6 279.6" fill="none"
+        stroke="#9BEA6B" strokeWidth="120" strokeLinecap="round" />
+      <circle cx="374.6" cy="279.6" r="30" fill="#F8F7F4" />
+    </svg>
+    </div>
   );
 }
 
@@ -3713,6 +3734,45 @@ function maskClock(v) {
   if (d.length <= 2) return d;
   return d.slice(0, d.length - 2) + ":" + d.slice(-2);
 }
+/* Exercise names come from however they were typed, so the same movement
+   appears several times in Personal records: "C2. DB Pullover" from a
+   superset, "DB Pullover" on its own, "DB Lateral Raises reps" with a unit
+   stuck on the end. This reduces a name to what it actually is, so the best
+   lift wins across all of its spellings. (#v4.9.9)
+   Deliberately conservative: it strips superset tags, bracketed asides, unit
+   annotations and plurals, and nothing else. "Side Plank" must not become
+   "Plank", and "Bench Press" must not become "Bench Pres". */
+function normExercise(name) {
+  let n = String(name || "").toLowerCase();
+  n = n.replace(/^[a-h]\s*\d?\s*[.):-]\s*/i, "");            // "C2. "
+  n = n.replace(/\([^)]*\)/g, " ");                            // "(out to in)"
+  n = n.replace(/[^a-z0-9]+/g, " ").trim();
+  n = n.replace(/\b(reps?|secs?|seconds?|mins?|minutes?)\b/g, " ");
+  n = n.replace(/\b\d+(\s*\d+)*\s*(deg|degrees?)?\b/g, " ");   // "30 45 deg"
+  n = n.split(/\s+/).filter(Boolean)
+       .map(w => (w.length >= 3 && w.charAt(w.length - 1) === "s"
+                  && w.slice(-2) !== "ss") ? w.slice(0, -1) : w)
+       .join(" ");
+  return n.trim();
+}
+/* Tidy a name for display without rewriting it: the superset tag it was
+   typed under and a trailing unit word are bookkeeping, but "(out to in)"
+   and "30-45 deg" say which movement it is, so they stay. Capitalisation is
+   left exactly as typed. */
+function prettyExercise(name) {
+  return String(name || "")
+    .replace(/^[a-h]\s*\d?\s*[.):-]\s*/i, "")
+    .replace(/[\s,;-]*\b(reps?|secs?|seconds?|mins?|minutes?)\s*$/i, "")
+    .trim() || String(name || "").trim();
+}
+// Of the spellings seen, the one to show: no superset tag, no trailing unit,
+// then the shortest — then tidied.
+function bestExerciseName(variants) {
+  const clean = variants.filter(v => !/^[a-h]\s*\d?\s*[.):-]/i.test(v)
+    && !/\b(reps?|secs?|seconds?)\s*$/i.test(v));
+  const pool = clean.length ? clean : variants;
+  return prettyExercise(pool.slice().sort((a, b) => a.length - b.length || (a < b ? -1 : 1))[0]);
+}
 const cardioStepCfg = k => CARDIO_STEP_KINDS.find(x => x.id === k) || CARDIO_STEP_KINDS[1];
 // "6 x 400m @ 4:30" / "20:00 easy" — one readable line per step
 function cardioStepText(st, disc) {
@@ -5188,7 +5248,11 @@ function WorkoutBuilderSheet({ open, onClose, onSaveWorkout, editWorkout, onDele
    GOAL RING — weekly target progress
 ============================================================ */
 /* Default weekly goals (#6) — overridable per-user via profile.goals. */
-const DEFAULT_GOALS = { strength: 3, runs: 2, walks: 2, mobility: 2 };
+/* "other" is the catch-all weekly target (#v4.9.9): rides, swims, HIIT and
+   anything logged as Other — everything the four named rings don't count.
+   It defaults to 0, meaning off, so a fifth ring only appears once asked for;
+   the others have a floor of 1 and cannot be switched off this way. */
+const DEFAULT_GOALS = { strength: 3, runs: 2, walks: 2, mobility: 2, other: 0 };
 function getGoals(profile) {
   const g = (profile && profile.goals) || {};
   return {
@@ -5196,6 +5260,7 @@ function getGoals(profile) {
     runs:     Math.max(1, Math.min(14, +g.runs     || DEFAULT_GOALS.runs)),
     walks:    Math.max(1, Math.min(14, +g.walks    || DEFAULT_GOALS.walks)),
     mobility: Math.max(1, Math.min(14, +g.mobility || DEFAULT_GOALS.mobility)),
+    other:    Math.max(0, Math.min(14, +g.other    || DEFAULT_GOALS.other)),
   };
 }
 
@@ -5275,6 +5340,14 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
   const wkWalksN = wkSess.filter(s =>
     s.type === "run" && /walk/i.test(s.label || "")).length;
   const wkCoreN = wkSess.filter(isCoreS).length;
+  /* Everything the four rings above don't count: rides, swims, HIIT and
+     anything logged as Other. Asked of actCfg — the same function that
+     colours the calendar — rather than re-deriving it, so the ring can't
+     disagree with the dots, and a new activity type is counted here the
+     day it is added instead of quietly going missing. */
+  const RING_ACTS = [ACT.strength, ACT.run, ACT.walk, ACT.core];
+  const wkOtherN = wkSess.filter(s =>
+    s.type !== "stats" && RING_ACTS.indexOf(actCfg(s)) < 0).length;
   const goals = getGoals(profile);   // user-settable weekly targets (#6)
 
   // ── Up next — least recently done workout ──
@@ -5729,7 +5802,9 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
       {/* ── Wordmark + greeting ── */}
       <div className="fu" style={{marginBottom:8,display:"flex",
         alignItems:"flex-start",justifyContent:"space-between"}}>
-        <div style={{display:"inline-block"}}>
+        <div style={{display:"flex",alignItems:"center",gap:11}}>
+          <Mark sz={38} />
+          <div style={{display:"inline-block"}}>
           <div style={{fontFamily:FONT.display,fontSize:40,color:C.ink,
             lineHeight:1,letterSpacing:"-0.02em"}}>
             <span style={{color:C.sageDark}}>C</span>a<span style={{color:C.sageDark}}>d</span>e<span style={{color:C.sageDark}}>n</span>c<span style={{color:C.sageDark}}>e</span>
@@ -5738,6 +5813,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
             textTransform:"uppercase",fontWeight:500,textAlign:"center",
             paddingLeft:"0.3em"}}>
             Every Day
+          </div>
           </div>
         </div>
         <div style={{textAlign:"right",marginTop:3,maxWidth:"48%",flexShrink:1}}>
@@ -5833,6 +5909,9 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
           <GoalRing value={wkRunsN}     target={goals.runs}     col={ACT.run.col}      label="Runs" />
           <GoalRing value={wkWalksN}    target={goals.walks}    col={ACT.walk.col}     label="Walks" />
           <GoalRing value={wkCoreN}     target={goals.mobility} col={ACT.core.col}     label="Mobility" />
+          {goals.other > 0 && (
+            <GoalRing value={wkOtherN} target={goals.other} col={ACT.other.col} label="Other" />
+          )}
         </div>
       </Card>
 
@@ -7224,17 +7303,31 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const strengthN = rSessions.filter(s => actCfg(s) === ACT.strength).length;
   const mobilityN = rSessions.filter(s => actCfg(s) === ACT.core).length;
 
-  const prs = {};
-  workouts.forEach(wk => {
-    const def = wks[wk.workoutId]; if (!def) return;
-    const names = [];
-    (def.sections || []).forEach(s => (s.exercises || []).forEach(e => names.push(e.name)));
-    Object.entries(wk.weights || {}).forEach(([k, kg]) => {
-      const gi = +String(k).split("-")[0];          // "gi" or "gi-si" -> gi
-      const name = names[gi];
-      if (name && kg != null && kg !== "" && (!prs[name] || +kg > prs[name])) prs[name] = +kg;
+  /* Best lift per exercise, grouped across spellings (#v4.9.9). */
+  const prs = (() => {
+    const byKey = {};    // normalised name -> { kg, variants:Set }
+    workouts.forEach(wk => {
+      const def = wks[wk.workoutId]; if (!def) return;
+      const names = [];
+      (def.sections || []).forEach(s => (s.exercises || []).forEach(e => names.push(e.name)));
+      Object.entries(wk.weights || {}).forEach(([k, kg]) => {
+        const gi = +String(k).split("-")[0];        // "gi" or "gi-si" -> gi
+        const name = names[gi];
+        if (!name || kg == null || kg === "") return;
+        const key = normExercise(name);
+        if (!key) return;
+        const rec = byKey[key] || (byKey[key] = { kg: -Infinity, variants: [] });
+        if (rec.variants.indexOf(name) < 0) rec.variants.push(name);
+        if (+kg > rec.kg) rec.kg = +kg;
+      });
     });
-  });
+    const out = {};
+    Object.keys(byKey).forEach(key => {
+      const rec = byKey[key];
+      if (rec.kg > -Infinity) out[bestExerciseName(rec.variants)] = rec.kg;
+    });
+    return out;
+  })();
 
   // ── Last 7 days: which activity kinds happened each day (for in-bar icons) ──
   const last7 = Array.from({length:7}).map((_, i) => {
@@ -8136,14 +8229,20 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         textTransform:"uppercase",letterSpacing:"0.1em",margin:"10px 0 12px"}}>
         Workout Breakdown
       </div>
-      {Object.values(wks).map(wk => {
-        const cnt = workouts.filter(s => s.workoutId === wk.id).length;
+      {/* Only workouts actually done in this range (#v4.9.9). It listed every
+         workout you own, so the breakdown was mostly 0x bars for sessions you
+         have never run, burying the handful you actually use. */}
+      {Object.values(wks)
+        .map(wk => ({ wk, cnt: workouts.filter(s => s.workoutId === wk.id).length }))
+        .filter(x => x.cnt > 0)
+        .sort((a, b) => b.cnt - a.cnt)
+        .map(({ wk, cnt }) => {
         const pct = workouts.length > 0 ? cnt / workouts.length : 0;
         return (
           <Card key={wk.id} style={{padding:"12px 15px",marginBottom:8}}>
             <div style={{display:"flex",justifyContent:"space-between",marginBottom:7}}>
               <div style={{fontSize:13,fontWeight:600,color:C.ink}}>
-                {wk.label}
+                {wk.name || wk.label}
               </div>
               <div style={{fontSize:13,fontWeight:700,color:wk.hue}}>{cnt}x</div>
             </div>
@@ -9777,10 +9876,13 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
       <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginBottom:10}}>
         The targets for the rings on your Home screen. Set them to whatever fits your week.
       </div>
-      {[["strength","Strength sessions"],["runs","Runs"],["walks","Walks"],["mobility","Mobility / core"]].map(([k, lbl]) => {
+      {[["strength","Strength sessions"],["runs","Runs"],["walks","Walks"],
+        ["mobility","Mobility / core"],["other","Other"]].map(([k, lbl]) => {
         const g = getGoals(profile);
         const v = g[k];
-        const setGoal = (nv) => set("goals", { ...g, [k]: Math.max(1, Math.min(14, nv)) });
+        // Other may be 0 — that is how you turn its ring off. The rest start at 1.
+        const floor = k === "other" ? 0 : 1;
+        const setGoal = (nv) => set("goals", { ...g, [k]: Math.max(floor, Math.min(14, nv)) });
         return (
           <SettingsRow key={k} label={lbl}>
             <div style={{display:"flex",alignItems:"center",gap:12}}>
@@ -9797,11 +9899,17 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
                   color:C.inkMid,lineHeight:1,display:"flex",alignItems:"center",justifyContent:"center"}}>
                 +
               </button>
-              <span style={{fontSize:11,color:C.inkMuted,marginLeft:2}}>/ week</span>
+              <span style={{fontSize:11,color:C.inkMuted,marginLeft:2}}>
+                {k === "other" && v === 0 ? "off" : "/ week"}
+              </span>
             </div>
           </SettingsRow>
         );
       })}
+      <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.55,margin:"-4px 2px 4px"}}>
+        Other counts rides, swims, HIIT and anything logged as Other — everything
+        the four rings above don't. Leave it at zero to hide that ring.
+      </div>
 
       {/* ════ APPEARANCE ════ */}
       <SettingsSecHead icon="settings" label="Appearance" />
