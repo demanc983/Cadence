@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="e0bf19def0" />
+  <meta name="cadence-build" content="ec88966fd2" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -171,7 +171,9 @@ const EXPLAIN = {
     body: "The quickest time at each distance in the range chosen at the top of Stats, "
         + "with your all-time best shown underneath when it's quicker. From every run logged or "
         + "imported. A run counts for a distance only if it covers the full distance: "
-        + "a 5K record needs 4.8-6.2km, so a 4.5km run can never set one." },
+        + "a 5K record needs 4.8-6.2km, so a 4.5km run can never set one. The 1K is the "
+        + "exception once export.zip is imported: it's your quickest kilometre inside any GPS "
+        + "run, ignoring kilometres that drop more than 5m." },
   vo2: { title: "VO2 max", how: "measured",
     body: "Read from your Apple Health export, exactly as your Watch recorded it. "
         + "Cadence does not estimate it when a real reading exists. If this is empty, "
@@ -1098,7 +1100,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.10";
+const APP_VERSION = "v4.10.11";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -7056,7 +7058,7 @@ const IS_SWIM  = s => s.type === "run" && /swim/i.test(s.label || "");   // #v4.
 const IS_RUN   = s => s.type === "run" && !IS_WALK(s) && !IS_CYCLE(s) && !IS_SWIM(s);
 
 function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfile, wks, firstUse,
-                       healthSeries }) {
+                       healthSeries, kmSplits }) {
   const [rangeId,    setRangeId]    = useState("3m");      // 4w | 3m | 1y | all (#v45)
   const [statTab,    setStatTab]    = useState("overview"); // overview | running | cycling | training | body
   const [showRecords, setShowRecords] = useState(false);
@@ -7246,9 +7248,31 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
     }
     return best;
   }
+  /* Fastest kilometre inside a run, read from its GPS track at import
+     (#v4.10.11). Only kilometres losing 5m of height or less count, so a
+     downhill can't set it. Competes with standalone ~1km runs for the 1K. */
+  const hasKmSplits = !!(kmSplits && Object.keys(kmSplits).length);
+  const bestKmIn = runs => {
+    if (!hasKmSplits) return null;
+    let best = null;
+    for (const r of runs) {
+      const k = kmSplits[startKey(r.startTime)];
+      if (!k || !k.t) continue;
+      const mins = k.t / 60;
+      if (!best || mins < best.mins) best = { mins, pace: mins, run: r, split: k };
+    }
+    return best;
+  };
+  const quicker = (a, b) => (!a ? b : !b ? a : (b.mins < a.mins ? b : a));
   const pbs = PB_BUCKETS.map(b => ({
-    ...b, inRange: bestAt(rRuns, b), allTime: bestAt(runsOnly, b),
+    ...b,
+    inRange: b.id === "1k" ? quicker(bestAt(rRuns, b), bestKmIn(rRuns)) : bestAt(rRuns, b),
+    allTime: b.id === "1k" ? quicker(bestAt(runsOnly, b), bestKmIn(runsOnly)) : bestAt(runsOnly, b),
   }));
+  // What sits under a record: pace, or for a kilometre taken from a longer run, which run.
+  const pbSub = x => (x.split
+    ? "in a " + (+x.run.distance).toFixed(1) + "km run"
+    : fmtPace(x.pace) + "/km") + " \u00B7 " + fmtDate(x.run.date);
   const fmtClock = mins => {
     if (mins == null) return "-";
     const total = Math.round(mins * 60);
@@ -7596,7 +7620,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                 {b.inRange ? fmtClock(b.inRange.mins) : "-"}
               </div>
               <div style={{fontSize:11,color:C.inkMuted,marginTop:3}}>
-                {b.inRange ? fmtPace(b.inRange.pace) + "/km \u00B7 " + fmtDate(b.inRange.run.date)
+                {b.inRange ? pbSub(b.inRange)
                            : "no full " + b.label + " " + (range.days ? "in this range" : "logged yet")}
               </div>
               {/* Range-scoped since v4.10.10 — keep the all-time best in view when it's quicker */}
@@ -7635,10 +7659,14 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           );
         })()}
         <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:12,marginBottom:4}}>
-          1K is the best standalone run of about a kilometre. Cadence stores each
-          session's total distance and time, not per-kilometre splits, so it can't
-          pull the quickest kilometre out of a longer run — which is why a 1K here
-          may read slower than your 5K pace.
+          {hasKmSplits
+            ? "1K is your quickest kilometre anywhere inside a run, timed from the GPS track. "
+              + "Only kilometres that lose 5m of height or less from start to finish count, "
+              + "so a downhill can't set it. Runs without a track (treadmill, hand-logged) "
+              + "still count as a whole run of about 1km."
+            : "1K is the best standalone run of about a kilometre. To find your quickest "
+              + "kilometre inside longer runs, import export.zip from Settings — it holds "
+              + "each run's GPS track, which export.xml doesn't."}
         </div>
         {(() => {
           // Ride rows moved to the cycling records sheet in v4.6.5.
@@ -9233,6 +9261,9 @@ function workoutBlockToSession(block, idx) {
   }
   s.note = "Via Apple Health";
   s.source = "health";
+  // The GPS track's file name inside export.zip — used during import only (#v4.10.11)
+  const fr = /<FileReference\s+path="([^"]+)"/.exec(block);
+  if (fr) s.routeFile = fr[1];
   // Give it the same polish the health-history importer applies, so an export
   // lands with real names instead of "Workout workout" — and so interval
   // sessions keep their HIIT identity rather than reading as plain strength.
@@ -9330,13 +9361,27 @@ function collectRecords(text, spec, into) {
 
    Scanning raw bytes in a JS loop was measured 3x slower over a 3GB file than
    decoding and letting the engine's native indexOf do the searching. */
-function parseHealthXMLStreamed(file, onProgress) {
-  return new Promise((resolve) => {
+function parseHealthXMLStreamed(file, onProgress, chunkSource) {
+  return (async () => {
     const CHUNK = 4 * 1024 * 1024;   // smaller slices keep transient strings small on a phone
-    const size = file.size;
     let dec;
     try { dec = new TextDecoder("utf-8"); }
-    catch (e) { resolve({ error: "This browser is too old to read a file this large." }); return; }
+    catch (e) { return { error: "This browser is too old to read a file this large." }; }
+
+    // Where the bytes come from: the picked file itself, or (#v4.10.11) one
+    // entry inside export.zip, inflated as it streams.
+    const src = chunkSource || (() => {
+      let at = 0; const size = file.size;
+      return {
+        next: async () => {
+          if (at >= size) return null;
+          const b = file.slice(at, Math.min(at + CHUNK, size));
+          at += CHUNK;
+          return new Uint8Array(await readBlobBuffer(b));
+        },
+        progress: () => Math.min(1, at / size),
+      };
+    })();
 
     const sessions = [];
     const series = {};
@@ -9350,45 +9395,230 @@ function parseHealthXMLStreamed(file, onProgress) {
       return out;
     };
 
-    let at = 0, carry = "", recTail = "", checkedHead = false, sawHealthData = false;
-    const done = () => {
-      try { carry += dec.decode(); } catch (e) {}
-      harvestWorkouts(carry, sessions);
-      resolve({ sessions, series: seriesOut(), sawHealthData });
-    };
-    const step = () => {
-      if (at >= size) { done(); return; }
-      const fr = new FileReader();
-      fr.onerror = () => resolve({ error: "Couldn't read that file. If it's in iCloud Drive, "
-        + "open it in the Files app first so it downloads to the phone, then try again." });
-      fr.onload = () => {
-        let text = "";
-        try { text = dec.decode(new Uint8Array(fr.result), { stream: true }); }
-        catch (e) { resolve({ error: "Couldn't decode that file as text." }); return; }
-        if (!checkedHead) {
-          checkedHead = true;
-          const head = text.slice(0, 4096);
-          if (looksLikeCDA(head)) { resolve({ error: CDA_MESSAGE }); return; }
-          sawHealthData = /<\s*HealthData/i.test(head);
-        }
-        // Measured records: the indexOf guard keeps the regex off the ~99% of
-        // chunks that hold none. recTail carries a record across the boundary.
-        const win = recTail + text;
-        for (let i = 0; i < HEALTH_RECORDS.length; i++) {
-          const r = HEALTH_RECORDS[i];
-          if (win.indexOf(r.tag) >= 0) collectRecords(win, r, series[r.key]);
-        }
-        recTail = text.length > 400 ? text.slice(text.length - 400) : text;
+    let carry = "", recTail = "", checkedHead = false, sawHealthData = false;
+    for (;;) {
+      let bytes;
+      try { bytes = await src.next(); }
+      catch (e) {
+        return { error: chunkSource
+          ? "Couldn't unpack that zip. Try exporting from Health again, or pick export.xml instead."
+          : "Couldn't read that file. If it's in iCloud Drive, "
+            + "open it in the Files app first so it downloads to the phone, then try again." };
+      }
+      if (!bytes) break;
+      let text = "";
+      try { text = dec.decode(bytes, { stream: true }); }
+      catch (e) { return { error: "Couldn't decode that file as text." }; }
+      if (!checkedHead) {
+        checkedHead = true;
+        const head = text.slice(0, 4096);
+        if (looksLikeCDA(head)) return { error: CDA_MESSAGE };
+        sawHealthData = /<\s*HealthData/i.test(head);
+      }
+      // Measured records: the indexOf guard keeps the regex off the ~99% of
+      // chunks that hold none. recTail carries a record across the boundary.
+      const win = recTail + text;
+      for (let i = 0; i < HEALTH_RECORDS.length; i++) {
+        const r = HEALTH_RECORDS[i];
+        if (win.indexOf(r.tag) >= 0) collectRecords(win, r, series[r.key]);
+      }
+      recTail = text.length > 400 ? text.slice(text.length - 400) : text;
 
-        carry = harvestWorkouts(carry + text, sessions);
-        at += CHUNK;
-        if (onProgress) onProgress(Math.min(1, at / size));
-        setTimeout(step, 0);                   // yield so the UI can paint
-      };
-      fr.readAsArrayBuffer(file.slice(at, Math.min(at + CHUNK, size)));
-    };
-    step();
+      carry = harvestWorkouts(carry + text, sessions);
+      if (onProgress) onProgress(src.progress());
+      await new Promise(r => setTimeout(r, 0));   // yield so the UI can paint
+    }
+    try { carry += dec.decode(); } catch (e) {}
+    harvestWorkouts(carry, sessions);
+    // Route files ride along only as far as here: kept for the zip pass, never stored.
+    const routes = {};
+    sessions.forEach(s => {
+      if (s.routeFile) { const k = startKey(s.startTime); if (k && IS_RUN(s)) routes[k] = s.routeFile; delete s.routeFile; }
+    });
+    return { sessions, series: seriesOut(), sawHealthData, routes };
+  })();
+}
+function readBlobBuffer(b) {
+  if (b.arrayBuffer) return b.arrayBuffer();
+  return new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error);
+    fr.readAsArrayBuffer(b);
   });
+}
+
+/* ============================================================
+   EXPORT.ZIP (#v4.10.11) — the whole Health export, untouched.
+   export.xml only has each workout's totals. The GPS track of every outdoor
+   run sits beside it in workout-routes/*.gpx, one point a second with time
+   and height — and that is where a fastest kilometre lives. The zip is read
+   from its central directory with File.slice, so only the parts needed are
+   ever touched, and each entry is inflated as a stream.
+============================================================ */
+function zipSupported() { return typeof DecompressionStream === "function"; }
+async function readZipIndex(file) {
+  const u32 = (dv, o) => dv.getUint32(o, true), u16 = (dv, o) => dv.getUint16(o, true);
+  const u64 = (dv, o) => dv.getUint32(o, true) + dv.getUint32(o + 4, true) * 4294967296;
+  const tailLen = Math.min(file.size, 65557 + 20);
+  const tail = new DataView(await readBlobBuffer(file.slice(file.size - tailLen)));
+  let e = -1;
+  for (let o = tail.byteLength - 22; o >= 0; o--) if (u32(tail, o) === 0x06054b50) { e = o; break; }
+  if (e < 0) throw new Error("not a zip");
+  let count = u16(tail, e + 10), cdSize = u32(tail, e + 12), cdOff = u32(tail, e + 16);
+  if (count === 0xFFFF || cdSize === 0xFFFFFFFF || cdOff === 0xFFFFFFFF) {
+    if (e < 20 || u32(tail, e - 20) !== 0x07064b50) throw new Error("zip64 locator missing");
+    const z64 = u64(tail, e - 12);
+    const z = new DataView(await readBlobBuffer(file.slice(z64, z64 + 56)));
+    if (u32(z, 0) !== 0x06064b50) throw new Error("zip64 record missing");
+    count = u64(z, 32); cdSize = u64(z, 40); cdOff = u64(z, 48);
+  }
+  const cd = new DataView(await readBlobBuffer(file.slice(cdOff, cdOff + cdSize)));
+  const dec = new TextDecoder("utf-8");
+  const entries = {};
+  let o = 0;
+  for (let n = 0; n < count && o + 46 <= cd.byteLength; n++) {
+    if (u32(cd, o) !== 0x02014b50) break;
+    const method = u16(cd, o + 10);
+    let csize = u32(cd, o + 20), usize = u32(cd, o + 24), off = u32(cd, o + 42);
+    const nl = u16(cd, o + 28), xl = u16(cd, o + 30), cl = u16(cd, o + 32);
+    const name = dec.decode(new Uint8Array(cd.buffer, cd.byteOffset + o + 46, nl));
+    // Zip64 extra field: only the values that overflowed are present, in order
+    let x = o + 46 + nl;
+    const xEnd = x + xl;
+    while (x + 4 <= xEnd) {
+      const id = u16(cd, x), len = u16(cd, x + 2);
+      if (id === 0x0001) {
+        let p = x + 4;
+        if (usize === 0xFFFFFFFF) { usize = u64(cd, p); p += 8; }
+        if (csize === 0xFFFFFFFF) { csize = u64(cd, p); p += 8; }
+        if (off === 0xFFFFFFFF)   { off = u64(cd, p); p += 8; }
+      }
+      x += 4 + len;
+    }
+    entries[name] = { name, method, csize, usize, off };
+    o += 46 + nl + xl + cl;
+  }
+  return entries;
+}
+async function zipEntryStream(file, ent) {
+  const h = new DataView(await readBlobBuffer(file.slice(ent.off, ent.off + 30)));
+  if (h.getUint32(0, true) !== 0x04034b50) throw new Error("bad local header");
+  const start = ent.off + 30 + h.getUint16(26, true) + h.getUint16(28, true);
+  const raw = file.slice(start, start + ent.csize).stream();
+  if (ent.method === 0) return raw;
+  if (ent.method !== 8) throw new Error("unsupported compression");
+  return raw.pipeThrough(new DecompressionStream("deflate-raw"));
+}
+// Inflated bytes, gathered into ~4MB batches so a 3GB export isn't handled
+// in tens of thousands of tiny pieces.
+async function zipEntryChunks(file, ent) {
+  const reader = (await zipEntryStream(file, ent)).getReader();
+  const BATCH = 4 * 1024 * 1024;
+  let got = 0, finished = false;
+  return {
+    next: async () => {
+      if (finished) return null;
+      const parts = []; let n = 0;
+      while (n < BATCH) {
+        const r = await reader.read();
+        if (r.done) { finished = true; break; }
+        parts.push(r.value); n += r.value.byteLength;
+      }
+      if (!n) return null;
+      got += n;
+      if (parts.length === 1) return parts[0];
+      const out = new Uint8Array(n); let p = 0;
+      parts.forEach(a => { out.set(a, p); p += a.byteLength; });
+      return out;
+    },
+    progress: () => ent.usize ? Math.min(1, got / ent.usize) : 0,
+  };
+}
+async function zipEntryText(file, ent) {
+  return await new Response(await zipEntryStream(file, ent)).text();
+}
+
+/* Fastest kilometre inside a run, from its GPS track (#v4.10.11).
+   Every window of exactly 1000m is timed (the end is interpolated between
+   points), and the quickest wins — but only among kilometres that lose 5m of
+   height or less from start to end, so a downhill can't set the record.
+   Cleaning, all checked against a real export and Strava's own 1K bests:
+     • points with horizontal accuracy worse than 15m are dropped
+     • a jump faster than 7.5 m/s (2:13/km) is GPS noise, not running
+     • a gap of over 10s is a pause: no distance is credited across it, and
+       no window may span it                                                  */
+const SPLIT_MAX_DROP_M = 5;
+/* One key for a run's start, whichever importer wrote it: export.xml gives
+   "2024-01-04 10:05:59 +0100", the health-history file "2024-01-04T09:05:59.000Z".
+   Both become epoch seconds, so a split finds its run either way. */
+function startKey(st) {
+  if (!st) return null;
+  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.\d+)?\s*(Z|[+-]\d{2}:?\d{2})?$/.exec(String(st).trim());
+  if (!m) return null;
+  let tz = m[3] || "Z";
+  if (/^[+-]\d{4}$/.test(tz)) tz = tz.slice(0, 3) + ":" + tz.slice(3);
+  const t = Date.parse(m[1] + "T" + m[2] + tz);
+  return isNaN(t) ? null : String(Math.round(t / 1000));
+}
+function bestKmFromGpx(text) {
+  const re = /<trkpt lon="([-\d.]+)" lat="([-\d.]+)">\s*<ele>([-\d.]+)<\/ele>\s*<time>([^<]+)<\/time>(?:\s*<extensions>[\s\S]*?<hAcc>([\d.]+)<\/hAcc>)?/g;
+  const lon = [], lat = [], ele = [], tm = [];
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m[5] != null && parseFloat(m[5]) > 15) continue;
+    const t = Date.parse(m[4]) / 1000;
+    if (isNaN(t)) continue;
+    lon.push(+m[1]); lat.push(+m[2]); ele.push(+m[3]); tm.push(t);
+  }
+  if (tm.length < 60) return null;
+  const rad = Math.PI / 180;
+  const cum = [0], T = [tm[0]], E = [ele[0]], gapBefore = [0];
+  for (let k = 1; k < tm.length; k++) {
+    const dt = tm[k] - tm[k - 1];
+    if (dt <= 0) continue;
+    const p1 = lat[k - 1] * rad, p2 = lat[k] * rad;
+    const a = Math.sin((p2 - p1) / 2) ** 2
+      + Math.cos(p1) * Math.cos(p2) * Math.sin((lon[k] - lon[k - 1]) * rad / 2) ** 2;
+    let dd = 2 * 6371000 * Math.asin(Math.sqrt(a));
+    const gap = dt > 10;
+    if (gap || dd / dt > 7.5) dd = 0;
+    cum.push(cum[cum.length - 1] + dd); T.push(tm[k]); E.push(ele[k]);
+    gapBefore.push(gapBefore[gapBefore.length - 1] + (gap ? 1 : 0));
+  }
+  let best = null, j = 0;
+  for (let i = 0; i < cum.length; i++) {
+    while (j < cum.length && cum[j] - cum[i] < 1000) j++;
+    if (j >= cum.length) break;
+    if (gapBefore[j] !== gapBefore[i]) continue;          // a pause inside the window
+    const f = (cum[i] + 1000 - cum[j - 1]) / Math.max(1e-9, cum[j] - cum[j - 1]);
+    const dur = T[j - 1] + f * (T[j] - T[j - 1]) - T[i];
+    const drop = E[i] - (E[j - 1] + f * (E[j] - E[j - 1]));
+    if (drop > SPLIT_MAX_DROP_M || dur < 150) continue;   // downhill, or impossible
+    if (!best || dur < best.t) best = { t: Math.round(dur * 10) / 10,
+      d: Math.round(-drop * 10) / 10, at: Math.round(cum[i] / 10) / 100 };
+  }
+  return best;
+}
+// Read every running route the export points at. Returns { startKey: {t,d,at} }.
+async function bestKmsFromZip(file, entries, routes, onProgress) {
+  const byTail = {};
+  Object.keys(entries).forEach(n => { const i = n.indexOf("workout-routes/"); if (i >= 0) byTail[n.slice(i)] = entries[n]; });
+  const keys = Object.keys(routes);
+  const out = {};
+  for (let i = 0; i < keys.length; i++) {
+    const p = routes[keys[i]];
+    const at = p.indexOf("workout-routes/");
+    const ent = at >= 0 ? byTail[p.slice(at)] : null;
+    if (ent) {
+      try { const b = bestKmFromGpx(await zipEntryText(file, ent)); if (b) out[keys[i]] = b; }
+      catch (e) { /* one unreadable route shouldn't sink the import */ }
+    }
+    if (onProgress && (i % 8 === 7 || i === keys.length - 1)) {
+      onProgress((i + 1) / keys.length);
+      await new Promise(r => setTimeout(r, 0));
+    }
+  }
+  return out;
 }
 
 // Returns { sessions:[...], summary:{counts} } or { error }
@@ -9403,6 +9633,7 @@ function parseHealthFile(text, filename) {
       // Apple Health export.xml — read whole <Workout> blocks so the modern
       // <WorkoutStatistics> children (distance, calories, HR) come through too
       harvestWorkouts(text, sessions);
+      sessions.forEach(x => { delete x.routeFile; });
     } else {
       // CSV — find header, map common column names
       const lines = text.split(/\r?\n/).filter(l => l.trim());
@@ -9687,10 +9918,44 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
       return;
     }
 
+    /* The whole Health export as Apple hands it over (#v4.10.11). Same workouts
+       and readings as export.xml, plus every run's GPS track — which is what
+       the fastest-kilometre record is read from. */
+    const isZip = /\.zip$/i.test(name) || head.slice(0, 4) === "PK\u0003\u0004";
+    if (isZip) {
+      if (!zipSupported()) {
+        setImportState({ error: "This version of iOS can't unpack a zip inside the app. "
+          + "Update iOS, or open the zip in Files and pick export.xml from inside it." });
+        return;
+      }
+      let entries;
+      try { entries = await readZipIndex(file); }
+      catch (e) { setImportState({ error: "Couldn't open that zip. If it's in iCloud Drive, open it in Files first so it downloads, then try again." }); return; }
+      const xmlName = Object.keys(entries).find(n => /(^|\/)export\.xml$/i.test(n));
+      if (!xmlName) { setImportState({ error: "That zip has no export.xml inside, so it isn't a Health export." }); return; }
+      let src;
+      try { src = await zipEntryChunks(file, entries[xmlName]); }
+      catch (e) { setImportState({ error: "Couldn't unpack export.xml from that zip." }); return; }
+      const res = await parseHealthXMLStreamed(null,
+        pct => setImportState({ parsing: true, name, pct: pct * 0.85, stage: "Reading workouts" }), src);
+      if (res.error) { setImportState({ error: res.error }); return; }
+      const nRoutes = Object.keys(res.routes || {}).length;
+      res.splits = nRoutes ? await bestKmsFromZip(file, entries, res.routes,
+        f => setImportState({ parsing: true, name, pct: 0.85 + 0.15 * f, stage: "Finding your fastest kilometres" })) : {};
+      finishXmlImport(res);
+      return;
+    }
+
     const isXML = /\.xml$/i.test(name) || /<\s*HealthData/i.test(head) || /<\s*Workout\b/i.test(head);
     if (isXML) {
       const res = await parseHealthXMLStreamed(file, pct => setImportState({ parsing: true, name, pct }));
       if (res.error) { setImportState({ error: res.error }); return; }
+      finishXmlImport(res);
+      return;
+    }
+    handleImportFileRest(file, name, mb);
+  }
+  function finishXmlImport(res) {
       /* A file with readings but no workouts used to be refused (#v4.7.0).
          Now that measured VO2 max, resting heart rate and weigh-ins matter,
          a measurements-only export is a perfectly good import: it carries no
@@ -9706,10 +9971,10 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
       const counts = {};
       res.sessions.forEach(s => { const k = actCfg(s).label; counts[k] = (counts[k] || 0) + 1; });
       setImportState({ result: { sessions: res.sessions, counts, series: res.series,
-                                 measured, readingsOnly: !res.sessions.length } });
-      return;
-    }
-
+                                 measured, readingsOnly: !res.sessions.length,
+                                 splits: res.splits || null } });
+  }
+  async function handleImportFileRest(file, name, mb) {
     // Everything else is small enough to read in one go
     if (mb > 64) {
       setImportState({ error: "That file is " + mb.toFixed(0) + "MB and isn't XML — too big to read safely." });
@@ -9728,7 +9993,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
     if (importState && importState.result) {
       let sessions = importState.result.sessions;
       if (fromDate) sessions = sessions.filter(s => s.date >= fromDate);
-      const receipt = onImport(sessions, mode, importState.result.series);
+      const receipt = onImport(sessions, mode, importState.result.series, importState.result.splits);
       setImportState({ done: true, count: sessions.length, mode, receipt });
       setFromDate("");
       // No auto-dismiss: the receipt is the point, and it needs reading.
@@ -10092,7 +10357,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
         <div style={{flex:1}}>
           <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Import from Apple Health</div>
           <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
-            Pick export.xml from a Health export — or a CSV
+            Pick export.zip from a Health export — or export.xml, or a CSV
           </div>
         </div>
         <div style={{color:C.sageLight,fontSize:20}}>{"\u203A"}</div>
@@ -10255,7 +10520,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
       <Sheet open={!!importState} onClose={() => setImportState(null)} title="Import workout history">
         {importState && importState.parsing && (
           <div style={{textAlign:"center",padding:"28px 0"}}>
-            <div style={{fontSize:13,color:C.inkSoft}}>Reading {importState.name}…</div>
+            <div style={{fontSize:13,color:C.inkSoft}}>{importState.stage ? importState.stage + "…" : "Reading " + importState.name + "…"}</div>
             {importState.pct > 0 && (
               <>
                 <div style={{background:C.surfaceAlt,borderRadius:100,height:6,overflow:"hidden",
@@ -10278,7 +10543,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
             </div>
             <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.6}}>
               <strong>Apple Health:</strong> open Health → tap your profile photo → Export All
-              Health Data → unzip the file on your phone and pick <em>export.xml</em>.<br/><br/>
+              Health Data → save it to Files and pick <em>export.zip</em> (or unzip it and pick <em>export.xml</em>, which skips run splits).<br/><br/>
               <strong>CSV:</strong> any file with one workout per row and columns like type, date,
               distance, duration, calories.
             </div>
@@ -10345,6 +10610,13 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
             <div style={{fontSize:13,color:C.inkMid,lineHeight:1.6,marginBottom:14}}>
               Found <strong>{importState.result.sessions.length} workouts</strong> in this file:
             </div>
+            {importState.result.splits && (
+              <div style={{fontSize:12,color:C.inkMid,lineHeight:1.5,marginTop:-8,marginBottom:12}}>
+                {Object.keys(importState.result.splits).length
+                  ? "Fastest kilometre found inside " + Object.keys(importState.result.splits).length.toLocaleString("en-GB") + " GPS runs."
+                  : "No GPS run tracks in this export, so no fastest-kilometre times."}
+              </div>
+            )}
             <div style={{background:C.sageFog,border:"1px solid " + C.sagePale,borderRadius:12,
               padding:"12px 16px",marginBottom:16}}>
               {Object.entries(importState.result.counts).map(([kind, n]) => (
@@ -10731,6 +11003,9 @@ function App() {
   const [bodyWeights,    setBodyWeights]    = usePersist("logit_v1_bw",        []);
   const [healthSeries,   setHealthSeries]   = usePersist("logit_v1_health_series", null); // measured VO2 / resting HR (#v45)
   const [healthArchive,  setHealthArchive]  = usePersist(HEALTH_ARCHIVE_KEY, null); // kept readings, re-applied each launch (#v4.7.0)
+  // Fastest kilometre inside each GPS run, keyed by startKey() of the run's start (#v4.10.11).
+  // Kept apart from sessions so a merge can't drop it and a re-import just refreshes it.
+  const [kmSplits,       setKmSplits]       = usePersist("logit_v1_km_splits", {});
   const [customWorkouts, setCustomWorkouts] = usePersist("logit_v1_custom_wk", {});
   const [hiddenWorkouts, setHiddenWorkouts] = usePersist("logit_v1_hidden_wk", []);
   const [themeMode,    setThemeMode]    = usePersist("logit_v1_theme", "auto"); // light | dark | auto
@@ -10989,8 +11264,9 @@ function App() {
     if (n > 0) { setUserSessions(list); haptic([10, 30, 12]); }
     return n;
   }
-  function importSessions(newOnes, mode, series) {
+  function importSessions(newOnes, mode, series, splits) {
     haptic([10, 30, 12]);
+    if (splits && Object.keys(splits).length) setKmSplits(p => ({ ...(p || {}), ...splits }));
     // Measured readings from the export (#v45): VO2 max and resting heart rate
     // the Watch actually recorded, plus real weigh-ins. These beat anything the
     // app could estimate, so they replace the estimate wherever they exist.
@@ -11221,7 +11497,7 @@ function App() {
               <TrainScreen onStart={setActiveWkId} sessions={allSessions} onAddWorkout={addWorkout} onDeleteWorkout={deleteWorkout} wks={ALLWK} hiddenCount={hiddenWorkouts.length} onRestore={restoreWorkouts} onLogSession={addSession} hiddenWorkouts={hiddenWorkouts} onAddFromLibrary={(id) => setHiddenWorkouts(h => h.filter(x => x !== id))} />
             )}
             {tab === "stats" && (
-              <StatsScreen sessions={allSessions} bodyWeights={bodyWeights} setBodyWeights={setBodyWeights} profile={profile} setProfile={setProfile} wks={ALLWK} firstUse={firstUse} healthSeries={healthSeries} />
+              <StatsScreen sessions={allSessions} bodyWeights={bodyWeights} setBodyWeights={setBodyWeights} profile={profile} setProfile={setProfile} wks={ALLWK} firstUse={firstUse} healthSeries={healthSeries} kmSplits={kmSplits} />
             )}
             {tab === "settings" && (
               <SettingsScreen
