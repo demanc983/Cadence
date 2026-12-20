@@ -1017,7 +1017,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.9.4";
+const APP_VERSION = "v4.9.5";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -1052,10 +1052,27 @@ function useDevice() {
   return d;
 }
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 const SCHEMA_KEY = "logit_v1_schema";
 // MIGRATIONS[n] upgrades localStorage from shape (n-1) -> n. Add as needed.
 const MIGRATIONS = {
+  /* 6 — cardio sessions saved by v4.9.0/v4.9.1 have a name but no label
+     (#v4.9.5). The rest of the app reads label, so those rows rendered with
+     no title at all. Copy name across; nothing else touches them. */
+  6: (ls) => {
+    const raw = ls.getItem("logit_v1_custom_wk");
+    if (!raw) return;
+    try {
+      const wks = JSON.parse(raw);
+      if (!wks || typeof wks !== "object") return;
+      let fixed = 0;
+      Object.keys(wks).forEach(k => {
+        const w = wks[k];
+        if (w && w.cardio && !w.label && w.name) { w.label = w.name; fixed++; }
+      });
+      if (fixed) ls.setItem("logit_v1_custom_wk", JSON.stringify(wks));
+    } catch (e) {}
+  },
   /* 5 — swims become a type of their own (#v4.8.0).
      Imported swims were stored as type "workout", so actCfg filed them under
      Strength: 49 pool sessions counted as gym sessions. They carry a distance,
@@ -6205,8 +6222,10 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
     const isCustom = typeof wk.id === "string" && wk.id.startsWith("custom_");
     const [menu, setMenu] = useState(false);
     const [confirmDel, setConfirmDel] = useState(false);
+    const [rowSend, setRowSend] = useState("");       // .workout result (#v4.9.5)
     return (
-      <Card style={{marginBottom:8}}>
+      <Card style={{marginBottom:8}}
+        onClick={wk.cardio ? () => { haptic(8); setPlanWk(wk); } : undefined}>
         <div style={{padding:"13px 15px",display:"flex",alignItems:"center",
           justifyContent:"space-between",gap:10}}>
           <div style={{display:"flex",alignItems:"center",gap:12,flex:1,minWidth:0}}>
@@ -6218,7 +6237,7 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
             <div style={{minWidth:0}}>
               <div style={{fontFamily:FONT.display,fontSize:17,color:C.ink,lineHeight:1.1,
                 display:"flex",alignItems:"center",gap:7,flexWrap:"wrap"}}>
-                {wk.label}
+                {wk.name || wk.label}
                 {wk.starter && (
                   <span style={{fontFamily:FONT.ui,fontSize:11,fontWeight:700,
                     textTransform:"uppercase",letterSpacing:"0.06em",color:C.sageDark,
@@ -6260,9 +6279,32 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
           </button>
         </div>
 
+        {rowSend && (
+          <div style={{padding:"0 13px 12px"}}>
+            <div style={{fontSize:11,lineHeight:1.5,padding:"9px 11px",borderRadius:10,
+              background:C.sageFog,color:C.inkMid}}>{rowSend}</div>
+          </div>
+        )}
+
         {/* Three-dot action menu */}
         {menu && !confirmDel && (
           <div style={{padding:"0 13px 12px",display:"flex",gap:8}}>
+            {wk.cardio ? (
+              wk.cardio === "run" ? (
+                <button onClick={async (e) => {
+                    e.stopPropagation(); setMenu(false); haptic(10);
+                    const r = await downloadWorkoutFile(wk);
+                    setRowSend(r && r.error ? r.error
+                      : "Saved. Open the file on your iPhone to add it to your Watch.");
+                  }}
+                  style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:4,
+                    background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:11,
+                    padding:"10px 4px",cursor:"pointer",fontFamily:FONT.ui}}>
+                  <Ic n="heart" sz={16} col={C.sageDark} />
+                  <span style={{fontSize:11,fontWeight:600,color:C.inkMid}}>Watch</span>
+                </button>
+              ) : null
+            ) : (
             <button onClick={(e) => { e.stopPropagation(); setMenu(false); setEditing(wk); }}
               style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:4,
                 background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:11,
@@ -6270,6 +6312,7 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
               <Ic n="edit" sz={16} col={C.sageDark} />
               <span style={{fontSize:11,fontWeight:600,color:C.inkMid}}>Edit</span>
             </button>
+            )}
             <button onClick={(e) => { e.stopPropagation(); setMenu(false); setShareWk(wk); }}
               style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:4,
                 background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:11,
@@ -6290,7 +6333,7 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
         {confirmDel && (
           <div style={{padding:"0 15px 13px",display:"flex",alignItems:"center",gap:8}}>
             <span style={{flex:1,fontSize:12,color:C.inkMid}}>
-              Delete "{wk.label}"?
+              Delete "{wk.name || wk.label}"?
             </span>
             <button onClick={(e) => { e.stopPropagation(); setConfirmDel(false); setMenu(false); }}
               style={{background:C.surfaceAlt,border:"none",borderRadius:8,
