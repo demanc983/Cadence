@@ -920,7 +920,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.5.0";
+const APP_VERSION = "v4.5.1";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -955,11 +955,24 @@ function useDevice() {
   return d;
 }
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const SCHEMA_KEY = "logit_v1_schema";
 // MIGRATIONS[n] upgrades localStorage from shape (n-1) -> n. Add as needed.
 const MIGRATIONS = {
-  // 2: (ls) => { /* e.g. rename/rescale a stored field */ },
+  /* 2 — collapse duplicated Health imports (#v451).
+     v4.4.0 changed the imported-session id from "hs:<ISO instant>" to
+     "hx:<local time +offset>". The two never matched, so anyone who had
+     imported a history file and then an export.xml ended up with every
+     session stored twice, roughly doubling distance totals. Rebuild the
+     list through the canonical key, keeping the first copy of each. */
+  2: (ls) => {
+    const raw = ls.getItem("logit_v1_sessions");
+    if (!raw) return;
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list) || !list.length) return;
+    const cleaned = dedupeSessions(list);
+    if (cleaned.length < list.length) ls.setItem("logit_v1_sessions", JSON.stringify(cleaned));
+  },
 };
 function runMigrations() {
   try {
@@ -7258,6 +7271,47 @@ function healthTypeToKind(t) {
   if (/strength|functional|traditional|crosstraining|hiit|coretraining|highintensity|interval/.test(l)) return "strength";
   return "workout";
 }
+/* The two Health importers stamp ids in different shapes — the history file
+   uses an ISO instant ("hs:2026-06-11T06:14:03.000Z|run") and an export.xml
+   uses Apple's local-with-offset form ("hx:2026-06-11 07:14:03 +0100|run").
+   They describe the same workout, so dedupe has to compare the INSTANT, not
+   the string. Without this, importing both sources doubles every session. */
+function healthInstant(raw) {
+  if (!raw) return null;
+  const str = String(raw).trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*([+-])(\d{2}):?(\d{2})$/.exec(str);
+  if (m) {
+    const off = (+m[8]) * 3600000 + (+m[9]) * 60000;
+    const utc = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
+    return m[7] === "-" ? utc + off : utc - off;
+  }
+  const t = Date.parse(str);
+  return isNaN(t) ? null : t;
+}
+// A stable identity for any session, so the same workout never lands twice.
+function sessionKey(s) {
+  if (!s) return "?";
+  const id = typeof s.id === "string" ? s.id : "";
+  if (/^h[xs]:/.test(id)) {
+    const kind = id.slice(id.lastIndexOf("|") + 1);
+    const t = healthInstant(s.startTime) || healthInstant(id.slice(3, id.lastIndexOf("|")));
+    if (t != null) return "h:" + Math.round(t / 60000) + "|" + kind;
+    // no usable timestamp — fall back to something both importers agree on
+    return "h:" + s.date + "|" + kind + "|" + (s.distance || 0) + "|" + (s.duration || "");
+  }
+  return s.date + "|" + s.type + "|" + (s.label || "");
+}
+// Collapse duplicates, keeping the earliest copy (which carries any edits made to it).
+function dedupeSessions(list) {
+  const seen = new Set(), out = [];
+  (list || []).forEach(s => {
+    const k = sessionKey(s);
+    if (seen.has(k)) return;
+    seen.add(k); out.push(s);
+  });
+  return out;
+}
+
 // Merge two [{date,v}] series, one entry per day, newest import winning.
 function mergeSeries(a, b) {
   const by = {};
@@ -9104,14 +9158,10 @@ export default function App() {
       setUserSessions(newOnes);
     } else {
       setUserSessions(p => {
-        // Dedupe on the Health id when there is one — two strength sessions on the
-        // same day are different workouts, and date+type+label can't tell them apart.
-        const key = s => (typeof s.id === "string" && /^h[xs]:/.test(s.id))
-          ? s.id : s.date + "|" + s.type + "|" + (s.label || "");
-        const seen = new Set(p.map(key));
-        const merged = [];
-        newOnes.forEach(s => { const k = key(s); if (!seen.has(k)) { seen.add(k); merged.push(s); } });
-        return [...p, ...merged];
+        // Dedupe the COMBINED list, not just the incoming one — that also
+        // collapses duplicates already sitting in the store from an earlier
+        // import that used the other id scheme.
+        return dedupeSessions([...p, ...newOnes]);
       });
     }
   }
