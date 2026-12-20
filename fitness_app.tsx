@@ -1021,7 +1021,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.7";
+const APP_VERSION = "v4.10.8";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -5553,7 +5553,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
   }
 
   return (
-    <div style={{padding:"18px 18px 16px",overflowY:"auto"}}>
+    <div style={{padding:"14px 18px 10px",overflowY:"auto"}}>
       {/* ── Log modals ── */}
       <Sheet open={modal==="run"}   onClose={() => setModal(null)} title={logKind === "cycle" ? "Log a Cycle" : logKind === "walk" ? "Log a Walk" : "Log a Run"}>
         <LogRunForm />
@@ -5955,9 +5955,9 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
             icon:<Ic n="fire" sz={11} col={C.terracotta} sw={2} /> },
         ];
         return (
-          <div className="fu" style={{marginTop:12}}>
+          <div className="fu" style={{marginTop:8}}>
             <div style={{display:"flex",alignItems:"baseline",justifyContent:"space-between",
-              margin:"0 2px 7px"}}>
+              margin:"0 2px 5px"}}>
               <span style={{fontSize:TYPE[0],fontWeight:600,color:C.inkSoft,
                 textTransform:"uppercase",letterSpacing:"0.09em"}}>{title}</span>
               {isNow && <span style={{fontSize:TYPE[0],color:C.inkMuted}}>{mName} so far</span>}
@@ -10342,16 +10342,17 @@ function NavBar({ tab, setTab, compact }) {
       borderTop:"1px solid "+C.lineSoft,
       boxShadow:"0 -4px 20px "+C.shadow,
       flexShrink:0,
-      paddingBottom:"env(safe-area-inset-bottom,0px)"}}>
+      // Labels may sit in the top of the home-indicator zone, as native tab bars do (#v4.10.8)
+      paddingBottom:"max(calc(env(safe-area-inset-bottom,0px) - 14px), 4px)"}}>
       {items.map(item => {
         const active = tab === item.id;
         return (
           <button key={item.id} onClick={() => setTab(item.id)}
             style={{flex:1,background:"none",border:"none",cursor:"pointer",
-              padding:compact ? "5px 0 6px" : "10px 0 13px",
+              padding:compact ? "5px 0 6px" : "6px 0 4px",
               display:"flex",flexDirection:compact ? "row" : "column",
-              alignItems:"center",justifyContent:"center",gap:compact ? 6 : 3}}>
-            <div style={{width:compact ? 26 : 32,height:compact ? 26 : 32,borderRadius:9,
+              alignItems:"center",justifyContent:"center",gap:compact ? 6 : 1}}>
+            <div style={{width:compact ? 26 : 30,height:compact ? 26 : 28,borderRadius:9,
               background:active ? C.sageFog : "transparent",
               display:"flex",alignItems:"center",justifyContent:"center",
               transition:"background 0.2s"}}>
@@ -11145,7 +11146,7 @@ export default function App() {
 
       {showA2HS && (
         <div style={{position:"fixed",left:0,right:0,zIndex:140,
-          bottom:"calc(70px + env(safe-area-inset-bottom))",
+          bottom:"calc(58px + max(calc(env(safe-area-inset-bottom,0px) - 14px), 4px))",
           display:"flex",justifyContent:"center",pointerEvents:"none"}}>
           <div style={{maxWidth:shellMax,width:"100%",margin:"0 12px",pointerEvents:"auto",
             background:C.surface,border:"1px solid " + C.line,borderRadius:13,
