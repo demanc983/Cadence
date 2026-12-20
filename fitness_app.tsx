@@ -756,9 +756,9 @@ const EQUIP_META = {
    five gym folders with no shape to it; a session you are looking for is
    found faster by what kind of training it is than by scrolling. */
 const SECTIONS = [
-  { id:"cardio",   label:"Cardio",   kind:"run",      blurb:"Runs, rides and swims" },
-  { id:"strength", label:"Strength", kind:"strength", blurb:"Weights, HIIT and conditioning" },
-  { id:"mobility", label:"Mobility", kind:"mobility", blurb:"Stretching, yoga and core" },
+  { id:"cardio",   label:"Cardio",   kind:"run"      },
+  { id:"strength", label:"Strength", kind:"strength" },
+  { id:"mobility", label:"Mobility", kind:"mobility" },
 ];
 const FOLDERS = [
   // Cardio
@@ -1017,7 +1017,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.9.6";
+const APP_VERSION = "v4.9.7";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -6555,7 +6555,7 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
           Train
         </div>
         <div style={{fontSize:12,color:C.inkSoft,marginTop:3}}>
-          {(SECTIONS.find(x => x.id === section) || {}).blurb}
+          Start a session or design a new one.
         </div>
       </div>
 
