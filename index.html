@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="2ed613cb10" />
+  <meta name="cadence-build" content="9b1cfea404" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -993,7 +993,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.5.4";
+const APP_VERSION = "v4.6.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -6411,18 +6411,41 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
 
   // ── Year in review: this calendar year so far vs prior years ──
   const curYear = new Date().getFullYear();
+  /* Fixed order and colour for the activity split, so a category sits in the
+     same place and colour in every year's bar and can be compared at a glance. */
+  const KIND_ORDER = [
+    { key: "run",      label: "Run",      col: ACT.run.col },
+    { key: "walk",     label: "Walk",     col: ACT.walk.col },
+    { key: "cycle",    label: "Cycle",    col: ACT.cycle.col },
+    { key: "strength", label: "Strength", col: ACT.strength.col },
+    { key: "hiit",     label: "HIIT",     col: ACT.hiit.col },
+    { key: "core",     label: "Mobility", col: ACT.core.col },
+  ];
+  const actKeyOf = s => {
+    const a = actCfg(s);
+    if (a === ACT.run) return "run";
+    if (a === ACT.walk) return "walk";
+    if (a === ACT.cycle) return "cycle";
+    if (a === ACT.hiit) return "hiit";
+    if (a === ACT.core) return "core";
+    return "strength";
+  };
   function yearStats(y) {
     const ys = sessions.filter(s => (s.date || "").startsWith(y + "-"));
+    const real = ys.filter(s => s.type !== "stats");   // daily figures aren't activities
     const r  = ys.filter(isRun), w = ys.filter(isWalk);
+    const counts = {};
+    real.forEach(s => { const k = actKeyOf(s); counts[k] = (counts[k] || 0) + 1; });
     return {
       year: y,
-      sessions: ys.length,
+      sessions: real.length,
       runs: r.length,
       runKm: r.reduce((a, s) => a + (s.distance || 0), 0),
       walks: w.length,
       walkKm: w.reduce((a, s) => a + (s.distance || 0), 0),
       workouts: ys.filter(s => s.type === "workout" || s.type === "strength").length,
       activeDays: new Set(ys.map(s => s.date)).size,
+      byKind: KIND_ORDER.map(k => ({ ...k, n: counts[k.key] || 0 })).filter(k => k.n > 0),
     };
   }
   const yearsPresent = Array.from(new Set(sessions.map(s => (s.date || "").slice(0, 4))
@@ -7279,7 +7302,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                 <div style={{display:"flex",justifyContent:"space-between",textAlign:"center"}}>
                   {[
                     { v: cur.activeDays, l: "Active days" },
-                    { v: cur.workouts,   l: "Workouts" },
+                    { v: cur.sessions,   l: "Sessions" },
                     { v: cur.runKm.toFixed(0), l: "Km run" },
                     { v: cur.walkKm.toFixed(0), l: "Km walk" },
                   ].map(item => (
@@ -7292,6 +7315,28 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                     </div>
                   ))}
                 </div>
+                {/* What those sessions were (#v46) */}
+                {cur.byKind.length > 0 && (
+                  <div style={{marginTop:16}}>
+                    <div style={{display:"flex",height:9,borderRadius:5,overflow:"hidden",
+                      background:C.surfaceAlt}}>
+                      {cur.byKind.map(k => (
+                        <div key={k.key} style={{width:(k.n / cur.sessions * 100) + "%",
+                          background:k.col}} />
+                      ))}
+                    </div>
+                    <div style={{display:"flex",flexWrap:"wrap",gap:"6px 13px",marginTop:9}}>
+                      {cur.byKind.map(k => (
+                        <span key={k.key} style={{fontSize:10,color:C.inkMid,
+                          display:"flex",alignItems:"center",gap:4}}>
+                          <span style={{width:7,height:7,borderRadius:"50%",background:k.col,
+                            display:"inline-block"}} />
+                          {k.label} <strong style={{color:C.ink}}>{k.n}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </Card>
             );
           })()}
@@ -7328,6 +7373,26 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                         {"\u25CF"} {y.walkKm.toFixed(0)} km walk
                       </span>
                     </div>
+                    {/* Session mix for the year, same colours and order every row
+                        so the shape of a year can be compared down the column. */}
+                    {y.byKind.length > 0 && (
+                      <>
+                        <div style={{display:"flex",height:6,borderRadius:4,overflow:"hidden",
+                          background:C.surfaceAlt,marginTop:7}}>
+                          {y.byKind.map(k => (
+                            <div key={k.key} style={{width:(k.n / y.sessions * 100) + "%",
+                              background:k.col}} />
+                          ))}
+                        </div>
+                        <div style={{display:"flex",flexWrap:"wrap",gap:"3px 10px",marginTop:4}}>
+                          {y.byKind.map(k => (
+                            <span key={k.key} style={{fontSize:9,color:C.inkMuted}}>
+                              {k.label} <strong style={{color:C.inkMid}}>{k.n}</strong>
+                            </span>
+                          ))}
+                        </div>
+                      </>
+                    )}
                   </div>
                 ));
               })()}
