@@ -829,6 +829,7 @@ function actCfg(s) {
   // Maps a session to its activity colour/label — identical to calendar dots
   const label = (s.label || "").toLowerCase();
   if (s.hiit || s.mode === "emom" || s.mode === "amrap" || s.mode === "tabata") return ACT.hiit;
+  if (s.type === "other") return ACT.other;              // logged by hand (#v4.8.4)
   const isCore = (s.type === "workout" && s.workoutId === "core") ||
     (s.type === "strength" && /core|yoga|mobility|pilates|stretch|flexibility|cooldown/.test(label));
   if (isCore) return ACT.core;
@@ -997,7 +998,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.8.3";
+const APP_VERSION = "v4.8.4";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -4923,6 +4924,92 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
 
   function add(s) { onAddSession(s); setModal(null); }
 
+  /* Anything without a button of its own (#v4.8.4) — skiing, rowing, a racket
+     game, a class. Duration is what every activity has, so that is the required
+     field and distance is optional: there is no distance in a game of squash.
+     The session is stored with type "other" rather than relying on the sport
+     list to recognise whatever gets typed in. */
+  function LogOtherForm() {
+    const [f, setF] = useState({name:"", date: sel || todayISO(), duration:"", distance:"", calories:""});
+    const upd = (k, v) => setF(p => ({...p, [k]:v}));
+    const name = f.name.trim();
+    const estCal = (!f.calories && f.duration)
+      ? estimateCalories({ kind: "other", distanceKm: +f.distance || null,
+          duration: f.duration, weightKg: profile && profile.weightKg })
+      : null;
+    const SUGGEST = ["Swim", "Rowing", "Skiing", "Tennis", "Football", "Climbing", "Golf", "Boxing"];
+    return (
+      <div>
+        <Field label="Activity" value={f.name} onChange={v=>upd("name",v)}
+          placeholder="Skiing, rowing, tennis…" />
+        <div style={{display:"flex",flexWrap:"wrap",gap:6,margin:"-6px 0 14px"}}>
+          {SUGGEST.map(x => (
+            <button key={x} onClick={() => { haptic(6); upd("name", x); }}
+              style={{background:f.name === x ? C.sageFog : C.surface,
+                border:"1px solid " + (f.name === x ? C.sagePale : C.line),
+                borderRadius:999,padding:"6px 12px",cursor:"pointer",
+                fontFamily:FONT.ui,fontSize:12,color:f.name === x ? C.sageDark : C.inkMid}}>
+              {x}
+            </button>
+          ))}
+        </div>
+        <Field label="Date" type="date" value={f.date} onChange={v=>upd("date",v)} />
+        <Field label="Duration" value={f.duration} onChange={v=>upd("duration",v)}
+          placeholder="45:00" />
+        <Field label="Distance" type="number" value={f.distance}
+          onChange={v=>upd("distance",v)} placeholder="optional" unit="km" />
+        <Field label="Calories" type="number" value={f.calories}
+          onChange={v=>upd("calories",v)} placeholder="auto" unit="kcal" />
+        {estCal && (
+          <div style={{display:"flex",alignItems:"center",gap:7,margin:"-4px 0 14px",
+            padding:"9px 12px",background:C.sageFog,borderRadius:10}}>
+            <Ic n="fire" sz={13} col={C.terracotta} />
+            <span style={{fontSize:12,color:C.inkMid}}>
+              Estimated <strong style={{color:C.terracotta}}>~{estCal} kcal</strong>
+              {profile && profile.weightKg ? "" : " — add your weight in Settings for a closer figure"}
+            </span>
+          </div>
+        )}
+        <Btn label="Save activity" primary full
+          onClick={() => {
+            if (!name || !f.duration) return;
+            let cal = +f.calories || 0, calEst = false;
+            if (!cal) {
+              const est = estimateCalories({ kind: "other", distanceKm: +f.distance || null,
+                duration: f.duration, weightKg: profile && profile.weightKg });
+              if (est) { cal = est; calEst = true; }
+            }
+            /* If what they typed IS a first-class activity, file it there —
+               a swim logged here should join the swims, not sit in Other,
+               and should get min/100m pacing like an imported one. Stored in
+               the same shape the importer uses, so dedupe sees them alike. */
+            const KNOWN = [[/swim/i, "swim"], [/cycl|bike|ride/i, "cycle"],
+                           [/\bwalk/i, "walk"], [/\brun|jog/i, "run"]];
+            const hit = KNOWN.find(([re]) => re.test(name));
+            const kind = hit ? hit[1] : null;
+            add(kind
+              ? { id: Date.now(), type: "run",
+                  label: (f.distance ? (+f.distance).toFixed(2) + "km " : "") + kind,
+                  date: f.date, duration: f.duration,
+                  distance: f.distance ? +f.distance : null,
+                  pace: (kind !== "cycle" && f.distance && f.duration)
+                        ? calcPace(+f.distance, f.duration) : null,
+                  calories: cal || null, caloriesEstimated: calEst }
+              : { id: Date.now(), type: "other",
+                  label: (f.distance ? (+f.distance).toFixed(2) + "km " : "") + name,
+                  date: f.date, duration: f.duration,
+                  distance: f.distance ? +f.distance : null,
+                  calories: cal || null, caloriesEstimated: calEst });
+          }} />
+        {(!name || !f.duration) && (
+          <div style={{fontSize:11,color:C.inkMuted,textAlign:"center",marginTop:10}}>
+            An activity name and a duration are needed.
+          </div>
+        )}
+      </div>
+    );
+  }
+
   function LogRunForm() {
     const isWalk  = logKind === "walk";
     const isCycle = logKind === "cycle";
@@ -5018,6 +5105,9 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
       {/* ── Log modals ── */}
       <Sheet open={modal==="run"}   onClose={() => setModal(null)} title={logKind === "cycle" ? "Log a Cycle" : logKind === "walk" ? "Log a Walk" : "Log a Run"}>
         <LogRunForm />
+      </Sheet>
+      <Sheet open={modal==="other"} onClose={() => setModal(null)} title="Log an Activity">
+        <LogOtherForm />
       </Sheet>
       <Sheet open={modal==="stats"} onClose={() => setModal(null)} title="Log Daily Stats">
         <LogStatsForm />
@@ -5190,7 +5280,8 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
             {kind:"cycle",    label:"Cycle",    onClick:() => { setLogKind("cycle"); setModal("run"); }},
             {kind:"strength", label:"Strength", onClick:() => { setWkFilter("strength"); setModal("workout"); }},
             {kind:"mobility", label:"Mobility", onClick:() => { setWkFilter("mobility"); setModal("workout"); }},
-            {kind:"hiit",     label:"HIIT",     span:true, onClick:() => { setWkFilter("hiit"); setModal("workout"); }},
+            {kind:"hiit",     label:"HIIT",     onClick:() => { setWkFilter("hiit"); setModal("workout"); }},
+            {kind:"other",    label:"Other",    span:true, onClick:() => { setModal("other"); }},
           ].map(b => (
             <button key={b.kind} onClick={b.onClick}
               style={{display:"flex",alignItems:"center",gap:10,padding:"12px 14px",
