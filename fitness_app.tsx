@@ -920,7 +920,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.5.1";
+const APP_VERSION = "v4.5.2";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -955,7 +955,7 @@ function useDevice() {
   return d;
 }
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const SCHEMA_KEY = "logit_v1_schema";
 // MIGRATIONS[n] upgrades localStorage from shape (n-1) -> n. Add as needed.
 const MIGRATIONS = {
@@ -966,6 +966,17 @@ const MIGRATIONS = {
      session stored twice, roughly doubling distance totals. Rebuild the
      list through the canonical key, keeping the first copy of each. */
   2: (ls) => {
+    const raw = ls.getItem("logit_v1_sessions");
+    if (!raw) return;
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list) || !list.length) return;
+    const cleaned = dedupeSessions(list);
+    if (cleaned.length < list.length) ls.setItem("logit_v1_sessions", JSON.stringify(cleaned));
+  },
+  /* 3 — the v2 pass matched on the instant a workout started, which the two
+     importers disagree about when one side's timestamps carry no UTC offset.
+     Re-run with the timestamp-free content key as well. */
+  3: (ls) => {
     const raw = ls.getItem("logit_v1_sessions");
     if (!raw) return;
     const list = JSON.parse(raw);
@@ -7296,19 +7307,35 @@ function sessionKey(s) {
     const kind = id.slice(id.lastIndexOf("|") + 1);
     const t = healthInstant(s.startTime) || healthInstant(id.slice(3, id.lastIndexOf("|")));
     if (t != null) return "h:" + Math.round(t / 60000) + "|" + kind;
-    // no usable timestamp — fall back to something both importers agree on
     return "h:" + s.date + "|" + kind + "|" + (s.distance || 0) + "|" + (s.duration || "");
   }
   return s.date + "|" + s.type + "|" + (s.label || "");
 }
-// Collapse duplicates, keeping the earliest copy (which carries any edits made to it).
+/* A second, timestamp-free identity for imported sessions.
+   The history importer runs new Date(w.start): with no UTC offset in the
+   string that resolves against whatever timezone the phone is in, while an
+   export.xml carries an explicit offset. The same workout therefore lands on
+   two different instants and matching on time alone misses it. What cannot
+   drift is the workout itself — same day, same kind, same distance, same
+   duration is the same session. */
+function sessionContentKey(s) {
+  if (!s || s.source !== "health" || !s.date) return null;
+  const id = typeof s.id === "string" ? s.id : "";
+  const kind = /^h[xs]:/.test(id) ? id.slice(id.lastIndexOf("|") + 1) : (s.type || "");
+  const dist = s.distance != null ? (+s.distance).toFixed(2) : "";
+  return "c:" + s.date + "|" + kind + "|" + dist + "|" + (s.duration || "");
+}
+/* Collapse duplicates, keeping the earliest copy (which carries any edits).
+   Returns the kept list; read .removed for how many went. */
 function dedupeSessions(list) {
   const seen = new Set(), out = [];
   (list || []).forEach(s => {
-    const k = sessionKey(s);
-    if (seen.has(k)) return;
-    seen.add(k); out.push(s);
+    const k = sessionKey(s), c = sessionContentKey(s);
+    if (seen.has(k) || (c && seen.has(c))) return;
+    seen.add(k); if (c) seen.add(c);
+    out.push(s);
   });
+  out.removed = (list || []).length - out.length;
   return out;
 }
 
@@ -7916,10 +7943,11 @@ function ProfileInput({ seedKey, seed, onCommit, type="text", placeholder, width
 }
 
 function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, setScheme,
-                          liveSessions, customWorkouts, bodyWeights, allSessions, onImport, onResetAll,
+                          liveSessions, customWorkouts, bodyWeights, allSessions, onImport, onResetAll, onDedupe,
                           onHealthFile }) {
   const units = profile.units || "metric";   // "metric" | "imperial"
   const [showBackup, setShowBackup] = useState(false);
+  const [dupeMsg, setDupeMsg] = useState(null);   // result of a manual duplicate sweep
   const [importState, setImportState] = useState(null); // null | {parsing} | {result} | {error}
   const [fromDate, setFromDate] = useState(""); // optional 'import only on/after' date
   const [resetConfirm, setResetConfirm] = useState(false);
@@ -8461,6 +8489,27 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           <div style={{fontSize:13.5,fontWeight:600,color:C.ink}}>Import from Apple Health</div>
           <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
             Pick export.xml from a Health export — or a CSV
+          </div>
+        </div>
+        <div style={{color:C.sageLight,fontSize:20}}>{"\u203A"}</div>
+      </button>
+
+      {/* Manual duplicate sweep — the same pass the migration runs, but on demand
+          and reporting what it found, so a bad import can always be undone. */}
+      <button onClick={() => { haptic(8); const n = onDedupe(); setDupeMsg(n); }}
+        style={{width:"100%",background:C.surface,border:"1px solid " + C.line,
+          borderRadius:13,padding:"14px 16px",cursor:"pointer",fontFamily:FONT.ui,
+          display:"flex",alignItems:"center",gap:13,textAlign:"left",marginTop:10}}>
+        <div style={{width:38,height:38,borderRadius:11,background:C.sageFog,
+          display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+          <Ic n="check" sz={16} col={C.sageDark} />
+        </div>
+        <div style={{flex:1}}>
+          <div style={{fontSize:13.5,fontWeight:600,color:C.ink}}>Remove duplicate sessions</div>
+          <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
+            {dupeMsg == null ? "Collapse the same workout imported twice"
+              : dupeMsg === 0 ? "No duplicates found \u2014 totals are clean"
+              : dupeMsg + " duplicate" + (dupeMsg === 1 ? "" : "s") + " removed"}
           </div>
         </div>
         <div style={{color:C.sageLight,fontSize:20}}>{"\u203A"}</div>
@@ -9132,6 +9181,13 @@ export default function App() {
   }
   function restoreWorkouts() { haptic(12); setHiddenWorkouts([]); }
   // Bulk import from a Health/CSV file — either merge with or replace existing logged data
+  // Manual duplicate sweep from Settings; returns how many were removed.
+  function dedupeNow() {
+    const cleaned = dedupeSessions(userSessions);
+    const n = userSessions.length - cleaned.length;
+    if (n > 0) { setUserSessions(cleaned); haptic([10, 30, 12]); }
+    return n;
+  }
   function importSessions(newOnes, mode, series) {
     haptic([10, 30, 12]);
     // Measured readings from the export (#v45): VO2 max and resting heart rate
@@ -9339,7 +9395,7 @@ export default function App() {
                 scheme={scheme} setScheme={setScheme}
                 liveSessions={userSessions} customWorkouts={customWorkouts}
                 bodyWeights={bodyWeights} allSessions={allSessions}
-                onImport={importSessions} onResetAll={resetAllData}
+                onImport={importSessions} onResetAll={resetAllData} onDedupe={dedupeNow}
                 onHealthFile={importHealthFromFile} />
             )}
           </div>
