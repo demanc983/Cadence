@@ -920,7 +920,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.6.3";
+const APP_VERSION = "v4.6.4";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -6251,11 +6251,17 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   /* ── Personal bests by distance ────────────────────────────────────────
      A raw "fastest pace" is always won by the shortest effort, so it says
      little. Best 5k / 10k / half is how the distance is actually raced, and
-     each bucket demands the full distance before it counts. */
+     each bucket demands the full distance before it counts.
+     1K is sheet-only (#v4.6.4): four tiles don't fit the phone row, and it is
+     the weakest of the four as a record — Cadence stores a session's total
+     distance and time, never per-kilometre splits, so a 1K here means a run
+     that was about a kilometre end to end. Those are warm-ups, not time
+     trials, which is why it can read slower than the 5K pace. */
   const PB_BUCKETS = [
-    { id: "5k",   label: "5K",   min: 4.8,  max: 6.2  },
-    { id: "10k",  label: "10K",  min: 9.6,  max: 11.5 },
-    { id: "half", label: "Half", min: 20.5, max: 22.5 },
+    { id: "1k",   label: "1K",   min: 0.9,  max: 1.15, tile: false },
+    { id: "5k",   label: "5K",   min: 4.8,  max: 6.2,  tile: true  },
+    { id: "10k",  label: "10K",  min: 9.6,  max: 11.5, tile: true  },
+    { id: "half", label: "Half", min: 20.5, max: 22.5, tile: true  },
   ];
   const MIN_PACE = 2.6;   // 2:36/km — faster than this in logged data is an error, not a run
   function bestAt(runs, b) {
@@ -6524,8 +6530,8 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       {/* ════ RECORDS (#v45) — all-time bests, out of the main scroll ════ */}
       <Sheet open={showRecords} onClose={() => setShowRecords(false)} title="Personal records">
         <div style={{fontSize:11.5,color:C.inkMuted,lineHeight:1.5,marginTop:-8,marginBottom:14}}>
-          Best ever at each distance, from every run logged or imported. Rides and walks
-          are kept separate so they can't flatter a running time.
+          Best ever at each distance, plus your longest run, from everything logged or
+          imported. Rides and walks are kept separate so they can't flatter a running time.
         </div>
         {pbs.map(b => (
           <div key={b.id} style={{display:"flex",alignItems:"center",gap:12,padding:"11px 0",
@@ -6542,11 +6548,41 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
             </div>
           </div>
         ))}
+        {/* Longest run sits with the distance records rather than in the plain
+           rows below — it is a record in the same sense, so it gets the same
+           treatment: the figure, then pace and date underneath. (#v4.6.4) */}
         {(() => {
-          const longest = runsOnly.length ? Math.max(...runsOnly.map(r => r.distance || 0)) : null;
+          let far = null;
+          for (const r of runsOnly) {
+            if (!r.distance) continue;
+            if (!far || r.distance > far.distance) far = r;
+          }
+          if (!far) return null;
+          const t = durMin(far.duration);
+          return (
+            <div style={{display:"flex",alignItems:"center",gap:12,padding:"11px 0",
+              borderBottom:"1px solid " + C.lineSoft}}>
+              <div style={{width:40,fontFamily:FONT.display,fontSize:15,color:C.sageDark}}>Long</div>
+              <div style={{flex:1}}>
+                <div style={{fontFamily:FONT.display,fontSize:18,color:C.ink,lineHeight:1}}>
+                  {far.distance.toFixed(2)} km
+                </div>
+                <div style={{fontSize:10,color:C.inkMuted,marginTop:3}}>
+                  {(t ? fmtPace(t / far.distance) + "/km \u00B7 " : "") + fmtDate(far.date)}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+        <div style={{fontSize:10.5,color:C.inkMuted,lineHeight:1.5,marginTop:12,marginBottom:4}}>
+          1K is the best standalone run of about a kilometre. Cadence stores each
+          session's total distance and time, not per-kilometre splits, so it can't
+          pull the quickest kilometre out of a longer run — which is why a 1K here
+          may read slower than your 5K pace.
+        </div>
+        {(() => {
           const longestRide = cyclesAll.length ? Math.max(...cyclesAll.map(r => r.distance || 0)) : null;
           const rows = [
-            ["Longest run", longest ? longest.toFixed(2) + " km" : "-"],
             ["Longest ride", longestRide ? longestRide.toFixed(2) + " km" : "-"],
             ["Total runs", String(runsOnly.length)],
             ["Total rides", String(cyclesAll.length)],
@@ -6637,7 +6673,9 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         ) : (
           <div style={{display:"flex",flexDirection:"column",gap:11}}>
             {(() => {
-              const pb5 = pbs[0].allTime, pb10 = pbs[1].allTime;
+              // By id, not position — PB_BUCKETS gained a 1K entry in v4.6.4.
+              const byId = id => (pbs.find(b => b.id === id) || {}).allTime || null;
+              const pb5 = byId("5k"), pb10 = byId("10k");
               const rows = [
                 { l: "5K",  now: pb5 ? pb5.mins : null,  goal: targets.fiveK, fmt: fmtClock, lower: true },
                 { l: "10K", now: pb10 ? pb10.mins : null, goal: targets.tenK, fmt: fmtClock, lower: true },
@@ -7126,7 +7164,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       {/* ════ PERSONAL BESTS BY DISTANCE (#v45) ════ */}
       <SecHead icon="trophy" label="Bests by distance" first />
       <div style={{display:"flex",gap:8,marginBottom:8}}>
-        {pbs.map(b => (
+        {pbs.filter(b => b.tile).map(b => (
           <Card key={b.id} style={{flex:1,padding:"13px 6px",textAlign:"center"}}>
             <div style={{fontSize:9.5,color:C.inkMuted,textTransform:"uppercase",
               letterSpacing:"0.08em"}}>{b.label}</div>
