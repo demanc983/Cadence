@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="d401efdb7c" />
+  <meta name="cadence-build" content="6fc4a974a9" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -137,6 +137,61 @@ function applyTheme(dark, scheme) {
   Object.assign(C, dark ? DARK : LIGHT);
   Object.assign(C, (SCHEMES[scheme] || SCHEMES.green)[dark ? "dark" : "light"]);
 }
+
+/* Type scale (#v4.8.0). Eleven px is the floor — Apple's minimum, and below it
+   a label on a phone is decoration rather than information. Every size in the
+   app snaps to one of these fourteen steps; before this there were 37, which is
+   what happens when each card is styled on its own. Keep to the scale. */
+const TYPE = [11, 12, 13, 15, 17, 20, 24, 28, 34, 40, 48, 56, 64, 110];
+
+/* What each derived figure means, and where it comes from (#v4.8.0).
+   Two afternoons went on "why is my pace 7.2" and "why is VO2 max blank",
+   and both answers already existed — in the code, where nobody can read
+   them. Every figure that is calculated rather than logged gets an entry
+   here, and `how` says plainly whether it was measured or worked out.
+   measured  — a number your Watch recorded, imported as it stands
+   derived   — arithmetic on sessions you logged; no guesswork
+   estimated — a model with assumptions in it; treat it as a guide */
+const EXPLAIN = {
+  pace: { title: "Average pace", how: "derived",
+    body: "Total time divided by total distance across every run of 3km or more in "
+        + "the selected range — so a long run counts for more than a parkrun. Walks, "
+        + "rides and swims are excluded. A run faster than 2:36/km is treated as bad "
+        + "data and dropped." },
+  bestPace: { title: "Fastest pace", how: "derived",
+    body: "The quickest average pace over a whole run of 3km or more. Cadence stores "
+        + "a session's total distance and time, never per-kilometre splits, so this is "
+        + "not your quickest kilometre inside a longer run." },
+  records: { title: "Personal records", how: "derived",
+    body: "The quickest time at each distance, all time, from every run logged or "
+        + "imported. A run counts for a distance only if it covers the full distance: "
+        + "a 5K record needs 4.8-6.2km, so a 4.5km run can never set one." },
+  vo2: { title: "VO2 max", how: "measured",
+    body: "Read from your Apple Health export, exactly as your Watch recorded it. "
+        + "Cadence does not estimate it when a real reading exists. If this is empty, "
+        + "no export has been imported yet." },
+  vo2est: { title: "VO2 max (estimated)", how: "estimated",
+    body: "Worked out from your resting heart rate and age, because no measured reading "
+        + "has been imported. It is a rough model and routinely differs from your Watch "
+        + "by several points. Import a Health export to replace it with the real figure." },
+  restingHR: { title: "Resting heart rate", how: "measured",
+    body: "Read from your Apple Health export as your Watch recorded it." },
+  bmi: { title: "BMI", how: "estimated",
+    body: "Weight divided by height squared. It takes no account of muscle, build or "
+        + "body composition, so for anyone who trains it reads high. A crude screening "
+        + "number, not a measure of fitness." },
+  tdee: { title: "Daily calories", how: "estimated",
+    body: "A resting-calorie estimate from your age, sex, height and weight, multiplied "
+        + "by an activity factor from your last 28 days. Two estimates stacked on each "
+        + "other: useful for spotting a trend, not for counting calories against." },
+  speed: { title: "Average speed", how: "derived",
+    body: "Total distance over total moving time for rides in the range. An average "
+        + "across whole rides — there is no top speed in the data, and no splits." },
+  load: { title: "Weekly load", how: "derived",
+    body: "Total minutes of logged activity per week. It counts time, not intensity, so "
+        + "an easy hour and a hard hour weigh the same." },
+};
+const HOW_LABEL = { measured: "Measured", derived: "Calculated", estimated: "Estimated" };
 
 const FONT = {
   display:"'DM Serif Display', Georgia, serif",
@@ -820,6 +875,7 @@ const ACT = {
   run:      {col:"#5B8FAF", label:"Run"},
   walk:     {col:"#9CC4A4", label:"Walk"},
   cycle:    {col:"#7C6BAF", label:"Cycle"},
+  swim:     {col:"#3E8E9C", label:"Swim"},     // #v4.8.0
   hiit:     {col:"#C2563C", label:"HIIT"},
   stats:    {col:"#A07830", label:"Stats"},
 };
@@ -833,6 +889,7 @@ function actCfg(s) {
   if (s.type === "workout" || s.type === "strength") return ACT.strength;
   if (s.type === "run") {
     if (/cycle|cycling|bike|ride/.test(label)) return ACT.cycle;
+    if (/swim/.test(label)) return ACT.swim;              // #v4.8.0
     return label.includes("walk") ? ACT.walk : ACT.run;
   }
   if (s.type === "stats") return ACT.stats;
@@ -993,7 +1050,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.7.0";
+const APP_VERSION = "v4.8.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -1028,10 +1085,32 @@ function useDevice() {
   return d;
 }
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 const SCHEMA_KEY = "logit_v1_schema";
 // MIGRATIONS[n] upgrades localStorage from shape (n-1) -> n. Add as needed.
 const MIGRATIONS = {
+  /* 5 — swims become a type of their own (#v4.8.0).
+     Imported swims were stored as type "workout", so actCfg filed them under
+     Strength: 49 pool sessions counted as gym sessions. They carry a distance,
+     so they belong with the other distance activities on type "run", which is
+     how the calendar colours them. IS_RUN excludes them, so nothing lands in
+     a running figure. */
+  5: (ls) => {
+    const raw = ls.getItem("logit_v1_sessions");
+    if (!raw) return;
+    try {
+      const list = JSON.parse(raw);
+      if (!Array.isArray(list)) return;
+      let moved = 0;
+      const out = list.map(s => {
+        if (!s || s.type === "run") return s;
+        if (!/swim/i.test(s.label || "")) return s;
+        moved++;
+        return { ...s, type: "run" };
+      });
+      if (moved) ls.setItem("logit_v1_sessions", JSON.stringify(out));
+    } catch (e) {}
+  },
   /* 2 — collapse duplicated Health imports (#v451).
      v4.4.0 changed the imported-session id from "hs:<ISO instant>" to
      "hx:<local time +offset>". The two never matched, so anyone who had
@@ -1391,7 +1470,7 @@ function EquipIcon({ kind, sz = 18, col }) {
 function Tag({ children, bg=C.sageFog, col=C.sage }) {
   return (
     <span style={{display:"inline-flex",alignItems:"center",background:bg,color:col,
-      fontSize:10,fontWeight:600,letterSpacing:"0.08em",textTransform:"uppercase",
+      fontSize:11,fontWeight:600,letterSpacing:"0.08em",textTransform:"uppercase",
       padding:"3px 9px",borderRadius:100}}>
       {children}
     </span>
@@ -1452,7 +1531,7 @@ function Field({ label, type="text", value, onChange, placeholder, unit }) {
         <input type={type} value={value} onChange={e => onChange(e.target.value)}
           placeholder={placeholder}
           style={{flex:1,background:C.surfaceAlt,border:"1.5px solid " + C.line,
-            borderRadius:12,padding:"11px 14px",fontSize:14,color:C.ink,outline:"none"}}
+            borderRadius:12,padding:"11px 14px",fontSize:15,color:C.ink,outline:"none"}}
           onFocus={e => { e.target.style.borderColor = C.sage; }}
           onBlur={e => { e.target.style.borderColor = C.line; }}
         />
@@ -1527,7 +1606,7 @@ function Sheet({ open, onClose, title, children }) {
             <div style={{width:36,height:4,background:C.line,borderRadius:2}} />
           </div>
           {title && (
-            <div style={{fontFamily:FONT.display,fontSize:22,color:C.ink,
+            <div style={{fontFamily:FONT.display,fontSize:24,color:C.ink,
               marginBottom:22,lineHeight:1.2}}>
               {title}
             </div>
@@ -1571,7 +1650,7 @@ function SessionListSheet({ open, onClose, title, sessions }) {
       <div style={{display:"grid",gridTemplateColumns:"72px 1fr auto",gap:"0 10px",
         padding:"0 2px 8px",borderBottom:"1px solid " + C.line,marginBottom:4}}>
         {["Date","Activity","Time"].map(h => (
-          <div key={h} style={{fontSize:9,fontWeight:700,color:C.inkMuted,
+          <div key={h} style={{fontSize:11,fontWeight:700,color:C.inkMuted,
             textTransform:"uppercase",letterSpacing:"0.1em"}}>{h}</div>
         ))}
       </div>
@@ -1600,18 +1679,18 @@ function SessionListSheet({ open, onClose, title, sessions }) {
                     {s.label}
                   </span>
                   {s.fromHealth && (
-                    <span style={{fontSize:8,color:C.healthGreen,fontWeight:700}}>H</span>
+                    <span style={{fontSize:11,color:C.healthGreen,fontWeight:700}}>H</span>
                   )}
                 </div>
                 {stats && (
-                  <div style={{fontSize:10,color:C.inkMuted,marginTop:2,paddingLeft:11}}>
+                  <div style={{fontSize:11,color:C.inkMuted,marginTop:2,paddingLeft:11}}>
                     {stats}
                   </div>
                 )}
               </div>
               <div style={{textAlign:"right"}}>
                 {(s.duration || s.durationSecs) && (
-                  <span style={{fontSize:10,fontWeight:600,color:col,
+                  <span style={{fontSize:11,fontWeight:600,color:col,
                     background:col + "15",padding:"2px 7px",borderRadius:100,whiteSpace:"nowrap"}}>
                     {s.duration ? fmtMins(s.duration) : fmtTime(s.durationSecs)}
                   </span>
@@ -1694,7 +1773,7 @@ function SwipeToDelete({ children, onDelete, marginBottom = 8 }) {
         <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:3,
           color:C.white,paddingRight:6,opacity:-dx > 16 ? 1 : 0,transition:"opacity 0.15s"}}>
           <Ic n="trash" sz={18} col={C.white} />
-          <span style={{fontSize:10,fontWeight:700}}>Delete</span>
+          <span style={{fontSize:11,fontWeight:700}}>Delete</span>
         </div>
       </div>
       {/* The swipeable card */}
@@ -1729,7 +1808,7 @@ function SessionCard({ s, onDelete, onEdit, onOpen, isPB, noMargin }) {
     <div style={{flex:1,background:bg,borderRadius:10,padding:"7px 10px",textAlign:"center"}}>
       <Ic n={icon} sz={12} col={col} />
       <div style={{fontSize:13,fontWeight:700,color:col,marginTop:2}}>{value}</div>
-      <div style={{fontSize:9,color:C.inkMuted,textTransform:"uppercase",letterSpacing:"0.07em"}}>
+      <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",letterSpacing:"0.07em"}}>
         {label}
       </div>
     </div>
@@ -1748,18 +1827,18 @@ function SessionCard({ s, onDelete, onEdit, onOpen, isPB, noMargin }) {
           <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:4,flexWrap:"wrap"}}>
             <Tag bg={accentCol + "16"} col={accentCol}>{cfg.label}</Tag>
             {isPB && (
-              <span style={{fontSize:9,color:C.gold,fontWeight:700,letterSpacing:"0.05em",
+              <span style={{fontSize:11,color:C.gold,fontWeight:700,letterSpacing:"0.05em",
                 display:"inline-flex",alignItems:"center",gap:3}}>
                 {"🏆"} BEST
               </span>
             )}
             {s.fromHealth && (
-              <span style={{fontSize:9,color:C.healthGreen,fontWeight:600,letterSpacing:"0.06em"}}>
+              <span style={{fontSize:11,color:C.healthGreen,fontWeight:600,letterSpacing:"0.06em"}}>
                 HEALTH
               </span>
             )}
           </div>
-          <div style={{fontSize:13.5,fontWeight:600,color:C.ink}}>{s.label}</div>
+          <div style={{fontSize:13,fontWeight:600,color:C.ink}}>{s.label}</div>
           {!s.fromHealth && s.type === "workout" && (
             <div style={{fontSize:11,color:C.inkMuted,marginTop:2}}>
               {s.setsCompleted}/{s.totalSets} sets
@@ -1801,7 +1880,7 @@ function SessionCard({ s, onDelete, onEdit, onOpen, isPB, noMargin }) {
             <div style={{display:"flex",flexDirection:"column",alignItems:"center",
               justifyContent:"center",color:C.sageLight,minWidth:30}}>
               <Ic n="chevron" sz={18} col={C.sageLight} />
-              <span style={{fontSize:8,color:C.inkMuted,marginTop:1}}>details</span>
+              <span style={{fontSize:11,color:C.inkMuted,marginTop:1}}>details</span>
             </div>
           )}
         </div>
@@ -1832,13 +1911,17 @@ function RunDetailSheet({ s, profile, onClose, onEdit, onDelete }) {
   if (!s) return null;
   const isWalk  = /walk/i.test(s.label || "");
   const isCycle = /cycle|cycling|bike|ride/i.test(s.label || "");
-  const kindKey = isCycle ? "cycle" : isWalk ? "walk" : "run";
+  const isSwim  = /swim/i.test(s.label || "");                      // #v4.8.0
+  const kindKey = isCycle ? "cycle" : isSwim ? "swim" : isWalk ? "walk" : "run";
   const avgHR  = s.avgHR || s.avg_hr || null;
   const durDisplay = typeof s.duration === "string" ? s.duration
     : (s.duration ? fmtMins(s.duration) : null);
   // Pace (run/walk) or average speed (cycle) from distance + duration
-  const pace = isCycle ? null
+  // Swimming is paced per 100m, not per km — a 2:00/km swim means nothing.
+  const pace = (isCycle || isSwim) ? null
     : (s.pace || (s.distance && s.duration ? calcPace(s.distance, s.duration) : null));
+  const swimPace = isSwim && s.distance && durToSeconds(s.duration)
+    ? (durToSeconds(s.duration) / 60) / (s.distance * 10) : null;
   const speed = isCycle
     ? (s.speed || (s.distance && durToSeconds(s.duration)
         ? +(s.distance / (durToSeconds(s.duration) / 3600)).toFixed(1) : null))
@@ -1857,17 +1940,18 @@ function RunDetailSheet({ s, profile, onClose, onEdit, onDelete }) {
   const Big = ({ label, value, sub, col }) => (
     <div style={{flex:1,background:C.surfaceAlt,borderRadius:14,padding:"14px 12px",
       textAlign:"center"}}>
-      <div style={{fontFamily:FONT.display,fontSize:23,color:col || C.ink,lineHeight:1}}>
+      <div style={{fontFamily:FONT.display,fontSize:24,color:col || C.ink,lineHeight:1}}>
         {value}
       </div>
-      <div style={{fontSize:9.5,color:C.inkMuted,textTransform:"uppercase",
+      <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
         letterSpacing:"0.08em",marginTop:5}}>{label}</div>
-      {sub && <div style={{fontSize:8.5,color:C.inkMuted,marginTop:2}}>{sub}</div>}
+      {sub && <div style={{fontSize:11,color:C.inkMuted,marginTop:2}}>{sub}</div>}
     </div>
   );
 
   return (
-    <Sheet open={!!s} onClose={onClose} title={isCycle ? "Cycle details" : isWalk ? "Walk details" : "Run details"}>
+    <Sheet open={!!s} onClose={onClose} title={isCycle ? "Cycle details" : isSwim ? "Swim details"
+                                              : isWalk ? "Walk details" : "Run details"}>
       <div style={{display:"flex",alignItems:"center",gap:11,marginBottom:16}}>
         <div style={{width:46,height:46,borderRadius:13,background:C.sageFog,
           display:"flex",alignItems:"center",justifyContent:"center"}}>
@@ -1886,6 +1970,9 @@ function RunDetailSheet({ s, profile, onClose, onEdit, onDelete }) {
         {s.distance && <Big label="Distance" value={s.distance + "km"} col={C.sky} />}
         {durDisplay && <Big label="Moving time" value={durDisplay} col={C.sageDark} />}
         {pace && <Big label="Avg pace" value={pace.replace("/km","")} sub="/km" col={C.sageDeep} />}
+        {swimPace != null && <Big label="Avg pace"
+          value={Math.floor(swimPace) + ":" + pad2(Math.round((swimPace % 1) * 60))}
+          sub="/100m" col={C.sageDeep} />}
         {speed && <Big label="Avg speed" value={speed} sub="km/h" col={C.sageDeep} />}
       </div>
 
@@ -1898,7 +1985,7 @@ function RunDetailSheet({ s, profile, onClose, onEdit, onDelete }) {
       </div>
 
       {((pace && !s.pace) || (speed && !s.speed)) && (
-        <div style={{fontSize:10,color:C.inkMuted,marginTop:10,lineHeight:1.4}}>
+        <div style={{fontSize:11,color:C.inkMuted,marginTop:10,lineHeight:1.4}}>
           {speed ? "Average speed" : "Pace"} calculated from distance and moving time.
         </div>
       )}
@@ -1911,7 +1998,7 @@ function RunDetailSheet({ s, profile, onClose, onEdit, onDelete }) {
         </div>
       )}
       {calEst && (
-        <div style={{fontSize:10,color:C.inkMuted,marginTop:6,lineHeight:1.4}}>
+        <div style={{fontSize:11,color:C.inkMuted,marginTop:6,lineHeight:1.4}}>
           {profile && profile.weightKg
             ? "Calories estimated from your weight, pace and distance."
             : "Add your weight in Settings for a calorie estimate."}
@@ -2124,7 +2211,7 @@ function ExercisePickerSheet({ open, onClose, onPick }) {
     <Sheet open={open} onClose={onClose} title="Add exercise">
       <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search exercises…"
         style={{width:"100%",background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:11,
-          padding:"11px 13px",fontSize:16,color:C.ink,fontFamily:FONT.ui,outline:"none",
+          padding:"11px 13px",fontSize:17,color:C.ink,fontFamily:FONT.ui,outline:"none",
           boxSizing:"border-box",marginBottom:11}} />
       <div style={{display:"flex",gap:6,overflowX:"auto",marginBottom:12,paddingBottom:2}}>
         {equips.map(eq => (
@@ -2132,7 +2219,7 @@ function ExercisePickerSheet({ open, onClose, onPick }) {
             style={{flexShrink:0,padding:"6px 12px",borderRadius:100,textTransform:"capitalize",
               border:"1px solid " + (equip === eq ? C.sage : C.line),
               background:equip === eq ? C.sageFog : "transparent",
-              color:equip === eq ? C.sageDark : C.inkMuted,fontSize:11.5,fontWeight:600,
+              color:equip === eq ? C.sageDark : C.inkMuted,fontSize:12,fontWeight:600,
               cursor:"pointer",fontFamily:FONT.ui}}>{eq}</button>
         ))}
       </div>
@@ -2144,11 +2231,11 @@ function ExercisePickerSheet({ open, onClose, onPick }) {
               fontFamily:FONT.ui}}>
             <div style={{flex:1}}>
               <div style={{fontSize:13,fontWeight:600,color:C.ink}}>{ex.name}</div>
-              <div style={{fontSize:10.5,color:C.inkMuted,marginTop:1,textTransform:"capitalize"}}>
+              <div style={{fontSize:11,color:C.inkMuted,marginTop:1,textTransform:"capitalize"}}>
                 {ex.muscle} {"\u00B7"} {ex.equip}
               </div>
             </div>
-            <span style={{color:C.sage,fontSize:18,fontWeight:700}}>+</span>
+            <span style={{color:C.sage,fontSize:17,fontWeight:700}}>+</span>
           </button>
         ))}
         {results.length === 0 && (
@@ -2469,7 +2556,7 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
               display:"flex",alignItems:"center",justifyContent:"center"}}>
               <Ic n="check" sz={31} col={C.sageDark} sw={2.6} />
             </div>
-            <div style={{fontFamily:FONT.display,fontSize:22,color:C.sageDark}}>Workout saved</div>
+            <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark}}>Workout saved</div>
             <div style={{fontSize:12,color:C.inkMuted,marginTop:6}}>
               You'll find it in Train, in the {(FOLDERS.find(f => f.id === (w.group || "full")) || {}).label} folder.
             </div>
@@ -2483,11 +2570,11 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
             </div>
             <input value={newName} onChange={e => setNewName(e.target.value)} placeholder="Workout name"
               style={{width:"100%",background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:11,
-                padding:"12px 13px",fontSize:16,color:C.ink,fontFamily:FONT.ui,outline:"none",
+                padding:"12px 13px",fontSize:17,color:C.ink,fontFamily:FONT.ui,outline:"none",
                 boxSizing:"border-box",marginBottom:14}} />
             <button onClick={saveAsNewWorkout} disabled={!newName.trim()}
               style={{width:"100%",padding:"14px 0",border:"none",borderRadius:14,
-                fontFamily:FONT.ui,fontSize:14.5,fontWeight:700,color:C.white,
+                fontFamily:FONT.ui,fontSize:15,fontWeight:700,color:C.white,
                 cursor:newName.trim() ? "pointer" : "default",
                 background:newName.trim() ? C.sage : C.sageLight}}>
               Save workout
@@ -2504,7 +2591,7 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
             <Ic n="back" sz={18} col={C.inkMid} />
           </button>
           <div style={{textAlign:"center"}}>
-            <div style={{fontFamily:FONT.display,fontSize:18,color:C.ink,lineHeight:1}}>
+            <div style={{fontFamily:FONT.display,fontSize:17,color:C.ink,lineHeight:1}}>
               {w.label}
             </div>
             <div style={{fontSize:11,color:C.inkMuted,marginTop:3}}>
@@ -2522,19 +2609,19 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
             transition:"width 0.5s"}} />
         </div>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:5}}>
-          <span style={{fontSize:10,color:C.inkMuted}}>
+          <span style={{fontSize:11,color:C.inkMuted}}>
             {doneSets} of {totalSets} sets · {Math.round(pct*100)}%
           </span>
           <div style={{display:"flex",alignItems:"center",gap:7}}>
             <button onClick={cycleRest} aria-label="Rest length"
               style={{background:"transparent",border:"1px solid " + C.line,
                 borderRadius:100,padding:"3px 9px",cursor:"pointer",fontFamily:FONT.ui,
-                fontSize:9.5,fontWeight:600,color:C.inkMuted}}>
+                fontSize:11,fontWeight:600,color:C.inkMuted}}>
               {restDur ? restDur + "s" : "off"}
             </button>
             <button onClick={startRest}
               style={{background:C.sage,border:"none",borderRadius:100,padding:"4px 12px",
-                cursor:"pointer",fontFamily:FONT.ui,fontSize:10,fontWeight:700,color:C.white,
+                cursor:"pointer",fontFamily:FONT.ui,fontSize:11,fontWeight:700,color:C.white,
                 display:"flex",alignItems:"center",gap:4}}>
               <Ic n="timer" sz={11} col={C.white} />
               Rest
@@ -2588,7 +2675,7 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
                     <div style={{display:"flex",justifyContent:"space-between",
                       alignItems:"flex-start",marginBottom:11}}>
                       <div style={{flex:1,paddingRight:8}}>
-                        <div style={{fontSize:13.5,fontWeight:600,
+                        <div style={{fontSize:13,fontWeight:600,
                           color:allDone ? C.sageDark : C.ink,
                           display:"flex",alignItems:"center",gap:5}}>
                           {allDone && <Ic n="check" sz={12} col={C.sageDark} sw={2.5} />}
@@ -2644,13 +2731,13 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
                                   aria-label="Less weight"
                                   style={{background:"none",border:"none",cursor:"pointer",
                                     color:C.inkSoft,fontSize:17,lineHeight:1,padding:0}}>-</button>
-                                <span style={{fontSize:14,fontWeight:700,color:w.hue,
+                                <span style={{fontSize:15,fontWeight:700,color:w.hue,
                                   minWidth:34,textAlign:"center"}}>{sw}</span>
                                 <button onClick={() => setWeights(ws => ({...ws,[key]:stepWeight(sw,1)}))}
                                   aria-label="More weight"
                                   style={{background:"none",border:"none",cursor:"pointer",
                                     color:C.inkSoft,fontSize:17,lineHeight:1,padding:0}}>+</button>
-                                <span style={{fontSize:9.5,color:C.inkMuted}}>kg</span>
+                                <span style={{fontSize:11,color:C.inkMuted}}>kg</span>
                               </div>
                             )}
                             {!isTimed && (
@@ -2662,13 +2749,13 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
                                   const v = e.target.value.replace(/[^0-9]/g, "");
                                   setRepsLog(r => ({ ...r, [key]: v }));
                                 }}
-                                style={{width:46,textAlign:"center",fontSize:16,fontWeight:700,
+                                style={{width:46,textAlign:"center",fontSize:17,fontWeight:700,
                                   border:"1px solid " + (checked[key] ? ac : C.line),borderRadius:8,
                                   padding:"5px 0",background:checked[key] ? ac + "18" : C.surfaceAlt,
                                   color:checked[key] ? ac : C.inkMid,fontFamily:FONT.ui,outline:"none",
                                   MozAppearance:"textfield"}} />
                             )}
-                            <span style={{fontSize:10,color:C.inkMuted}}>{isTimed ? ex.reps : "reps"}</span>
+                            <span style={{fontSize:11,color:C.inkMuted}}>{isTimed ? ex.reps : "reps"}</span>
                             <div style={{marginLeft:"auto"}}>
                               <SetBtn num={si2+1} done={!!checked[key]} hue={ac}
                                 onClick={() => toggleSet(key, ex.rest, isTimed ? null : target)} />
@@ -2679,13 +2766,13 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
                       <div style={{display:"flex",alignItems:"center",gap:14,paddingLeft:38,marginTop:1}}>
                         <button onClick={() => addSetToEx(ex.gi)}
                           style={{background:"none",border:"none",cursor:"pointer",color:C.sage,
-                            fontSize:11.5,fontWeight:700,fontFamily:FONT.ui,padding:"2px 0"}}>
+                            fontSize:12,fontWeight:700,fontFamily:FONT.ui,padding:"2px 0"}}>
                           + Add set
                         </button>
                         {exSets(ex) > 1 && (
                           <button onClick={() => removeAddedSet(ex.gi, exSets(ex))}
                             style={{background:"none",border:"none",cursor:"pointer",color:C.inkMuted,
-                              fontSize:11.5,fontWeight:600,fontFamily:FONT.ui,padding:"2px 0"}}>
+                              fontSize:12,fontWeight:600,fontFamily:FONT.ui,padding:"2px 0"}}>
                             {"\u2212"} Remove set
                           </button>
                         )}
@@ -2697,7 +2784,7 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
               })}
               <button onClick={() => { haptic(8); setPicker(si); }}
                 style={{width:"100%",background:"none",border:"1px dashed " + C.line,
-                  borderRadius:12,padding:"10px",cursor:"pointer",color:C.sage,fontSize:12.5,
+                  borderRadius:12,padding:"10px",cursor:"pointer",color:C.sage,fontSize:13,
                   fontWeight:700,fontFamily:FONT.ui,marginTop:2}}>
                 + Add exercise
               </button>
@@ -2716,7 +2803,7 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
           <textarea value={note} onChange={e => setNote(e.target.value)}
             placeholder="How did it feel?"
             style={{width:"100%",background:"none",border:"none",color:C.ink,
-              fontSize:16,resize:"none",minHeight:52,outline:"none",
+              fontSize:17,resize:"none",minHeight:52,outline:"none",
               fontFamily:FONT.ui,lineHeight:1.5}} />
         </Card>
 
@@ -2735,7 +2822,7 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
           style={{width:"100%",margin:"0 0 32px",
             background:"linear-gradient(135deg," + C.sage + "," + C.sageDeep + ")",
             color:C.white,border:"none",borderRadius:16,padding:"16px",
-            fontFamily:FONT.display,fontSize:18,cursor:"pointer",
+            fontFamily:FONT.display,fontSize:17,cursor:"pointer",
             boxShadow:"0 6px 20px " + C.sage + "55"}}>
           Finish Workout
         </button>
@@ -2952,7 +3039,7 @@ function StravaScanner({ open, onClose, onSave, profile, initialWalk }) {
         borderBottom:"1px solid "+C.lineSoft}}>
         <Ic n={icon} sz={13} col={col||C.sky}/>
         <div style={{flex:1}}>
-          <div style={{fontSize:9,color:C.inkMuted,textTransform:"uppercase",letterSpacing:"0.07em"}}>{label}</div>
+          <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",letterSpacing:"0.07em"}}>{label}</div>
           <div style={{fontSize:13,fontWeight:700,color:C.ink,marginTop:1}}>{value}</div>
         </div>
         <Ic n="check" sz={13} col={C.sage} sw={2.5}/>
@@ -2989,7 +3076,7 @@ function StravaScanner({ open, onClose, onSave, profile, initialWalk }) {
           {label:"Elevation",   ph:"19m",     val:fElev, set:v=>{setFElev(v);updateParsed(fDist,fTime,fCal,fHR,v,fDate,isWalk);}},
         ].map(f=>(
           <div key={f.label}>
-            <div style={{fontSize:9,color:C.inkMuted,textTransform:"uppercase",
+            <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
               letterSpacing:"0.08em",marginBottom:3,fontWeight:600}}>{f.label}</div>
             <input value={f.val} onChange={e=>f.set(e.target.value)} placeholder={f.ph}
               style={{width:"100%",background:C.surfaceAlt,border:"1.5px solid "+C.line,
@@ -3002,7 +3089,7 @@ function StravaScanner({ open, onClose, onSave, profile, initialWalk }) {
         ))}
       </div>
       <div>
-        <div style={{fontSize:9,color:C.inkMuted,textTransform:"uppercase",
+        <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
           letterSpacing:"0.08em",marginBottom:3,fontWeight:600}}>Date</div>
         <input type="date" value={fDate}
           onChange={e=>{setFDate(e.target.value);updateParsed(fDist,fTime,fCal,fHR,fElev,e.target.value,isWalk);}}
@@ -3016,22 +3103,22 @@ function StravaScanner({ open, onClose, onSave, profile, initialWalk }) {
         <div style={{display:"flex",gap:8,marginTop:10}}>
           {parsed.pace && (
             <div style={{flex:1,background:C.sageFog,borderRadius:10,padding:"8px 10px"}}>
-              <div style={{fontSize:8.5,color:C.inkMuted,textTransform:"uppercase",
+              <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
                 letterSpacing:"0.07em",fontWeight:600}}>Pace (auto)</div>
-              <div style={{fontSize:14,fontWeight:700,color:C.sageDark,marginTop:1}}>{parsed.pace}</div>
+              <div style={{fontSize:15,fontWeight:700,color:C.sageDark,marginTop:1}}>{parsed.pace}</div>
             </div>
           )}
           {parsed.caloriesEstimated && (
             <div style={{flex:1,background:C.sageFog,borderRadius:10,padding:"8px 10px"}}>
-              <div style={{fontSize:8.5,color:C.inkMuted,textTransform:"uppercase",
+              <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
                 letterSpacing:"0.07em",fontWeight:600}}>Calories (est.)</div>
-              <div style={{fontSize:14,fontWeight:700,color:C.terracotta,marginTop:1}}>~{parsed.calories}</div>
+              <div style={{fontSize:15,fontWeight:700,color:C.terracotta,marginTop:1}}>~{parsed.calories}</div>
             </div>
           )}
         </div>
       )}
       {parsed && parsed.caloriesEstimated && !(profile && profile.weightKg) && (
-        <div style={{fontSize:10,color:C.inkMuted,marginTop:8,lineHeight:1.4}}>
+        <div style={{fontSize:11,color:C.inkMuted,marginTop:8,lineHeight:1.4}}>
           Add your weight in Settings for a calorie estimate.
         </div>
       )}
@@ -3091,7 +3178,7 @@ function StravaScanner({ open, onClose, onSave, profile, initialWalk }) {
                 <div>
                   <div style={{background:C.sageFog,borderRadius:14,border:"1px solid "+C.sagePale,
                     padding:"8px 14px",marginBottom:14}} className="hp">
-                    <div style={{fontSize:10,fontWeight:700,color:C.sage,textTransform:"uppercase",
+                    <div style={{fontSize:11,fontWeight:700,color:C.sage,textTransform:"uppercase",
                       letterSpacing:"0.1em",paddingBottom:4,marginBottom:2,
                       borderBottom:"1px solid "+C.sagePale,display:"flex",justifyContent:"space-between"}}>
                       <span>{"✓"} Confirm your run</span>
@@ -3312,7 +3399,7 @@ function HiitTimer({ open, workout, onClose, onComplete }) {
         </div>
         <button onClick={() => { setRunning(false); onClose(); }}
           style={{background:"rgba(255,255,255,0.12)",border:"none",borderRadius:10,
-            width:36,height:36,color:"#fff",fontSize:18,cursor:"pointer"}}>{"\u00D7"}</button>
+            width:36,height:36,color:"#fff",fontSize:17,cursor:"pointer"}}>{"\u00D7"}</button>
       </div>
 
       {/* main */}
@@ -3321,10 +3408,10 @@ function HiitTimer({ open, workout, onClose, onComplete }) {
         {done ? (
           <div style={{textAlign:"center"}}>
             <div style={{fontSize:64,marginBottom:14}}>{"\uD83D\uDD25"}</div>
-            <div style={{fontFamily:FONT.display,fontSize:32,color:"#fff",marginBottom:8}}>
+            <div style={{fontFamily:FONT.display,fontSize:34,color:"#fff",marginBottom:8}}>
               Workout complete!
             </div>
-            <div style={{fontSize:14,color:"rgba(255,255,255,0.6)",marginBottom:28}}>
+            <div style={{fontSize:15,color:"rgba(255,255,255,0.6)",marginBottom:28}}>
               {workPhases} {workPhases === 1 ? "round" : "rounds"} done · nice work
             </div>
             <button onClick={() => { onComplete && onComplete(workout); onClose(); }}
@@ -3517,19 +3604,19 @@ function HiitBuilderSheet({ open, onClose, onSaveWorkout, onStartPreview }) {
   function Stepper({ label, value, set, min, max, step, unit }) {
     return (
       <div style={{flex:1}}>
-        <div style={{fontSize:10.5,color:C.inkSoft,fontWeight:600,marginBottom:6,
+        <div style={{fontSize:11,color:C.inkSoft,fontWeight:600,marginBottom:6,
           textAlign:"center"}}>{label}</div>
         <div style={{display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>
           <button onClick={() => { haptic(5); set(Math.max(min, value - step)); }}
             style={{width:30,height:30,borderRadius:8,border:"none",background:C.surfaceAlt,
-              color:C.ink,fontSize:18,cursor:"pointer",fontFamily:FONT.ui,lineHeight:1}}>−</button>
+              color:C.ink,fontSize:17,cursor:"pointer",fontFamily:FONT.ui,lineHeight:1}}>−</button>
           <div style={{minWidth:46,textAlign:"center"}}>
-            <span style={{fontFamily:FONT.display,fontSize:22,color:C.ink}}>{value}</span>
-            {unit && <span style={{fontSize:10,color:C.inkMuted,marginLeft:2}}>{unit}</span>}
+            <span style={{fontFamily:FONT.display,fontSize:24,color:C.ink}}>{value}</span>
+            {unit && <span style={{fontSize:11,color:C.inkMuted,marginLeft:2}}>{unit}</span>}
           </div>
           <button onClick={() => { haptic(5); set(Math.min(max, value + step)); }}
             style={{width:30,height:30,borderRadius:8,border:"none",background:C.surfaceAlt,
-              color:C.ink,fontSize:18,cursor:"pointer",fontFamily:FONT.ui,lineHeight:1}}>+</button>
+              color:C.ink,fontSize:17,cursor:"pointer",fontFamily:FONT.ui,lineHeight:1}}>+</button>
         </div>
       </div>
     );
@@ -3571,7 +3658,7 @@ function HiitBuilderSheet({ open, onClose, onSaveWorkout, onStartPreview }) {
                   border:"1.5px solid " + (mode === m.id ? "#C2563C" : "transparent")}}>
                 <div style={{fontSize:13,fontWeight:700,
                   color: mode === m.id ? "#fff" : C.ink}}>{m.name}</div>
-                <div style={{fontSize:8.5,marginTop:3,lineHeight:1.3,
+                <div style={{fontSize:11,marginTop:3,lineHeight:1.3,
                   color: mode === m.id ? "rgba(255,255,255,0.8)" : C.inkMuted}}>{m.desc}</div>
               </button>
             ))}
@@ -3618,7 +3705,7 @@ function HiitBuilderSheet({ open, onClose, onSaveWorkout, onStartPreview }) {
               Exercises {picked.length > 0 && "(" + picked.length + ")"}
             </span>
             {mode === "emom" && (
-              <span style={{fontSize:9.5,color:C.inkMuted}}>one per minute, in order</span>
+              <span style={{fontSize:11,color:C.inkMuted}}>one per minute, in order</span>
             )}
           </div>
 
@@ -3632,7 +3719,7 @@ function HiitBuilderSheet({ open, onClose, onSaveWorkout, onStartPreview }) {
                   <span>{ex.name}</span>
                 </span>
                 <button onClick={() => removeEx(i)}
-                  style={{background:"none",border:"none",color:C.terracotta,fontSize:16,
+                  style={{background:"none",border:"none",color:C.terracotta,fontSize:17,
                     cursor:"pointer",padding:"0 4px"}}>{"\u00D7"}</button>
               </div>
               <div style={{display:"flex",gap:8,alignItems:"center"}}>
@@ -3641,7 +3728,7 @@ function HiitBuilderSheet({ open, onClose, onSaveWorkout, onStartPreview }) {
                   {[["bodyweight","Body"],["weight","Weight"]].map(([mv, lbl]) => (
                     <button key={mv} onClick={() => updateEx(i, "weightMode", mv)}
                       style={{padding:"5px 9px",border:"none",borderRadius:6,cursor:"pointer",
-                        fontFamily:FONT.ui,fontSize:10.5,fontWeight:600,
+                        fontFamily:FONT.ui,fontSize:11,fontWeight:600,
                         background: ex.weightMode === mv ? C.surface : "transparent",
                         color: ex.weightMode === mv ? C.ink : C.inkMuted,
                         boxShadow: ex.weightMode === mv ? "0 1px 3px " + C.shadow : "none"}}>
@@ -3670,7 +3757,7 @@ function HiitBuilderSheet({ open, onClose, onSaveWorkout, onStartPreview }) {
               <input autoFocus value={query} onChange={e => setQuery(e.target.value)}
                 placeholder="Search exercises…"
                 style={{width:"100%",background:C.surfaceAlt,border:"1.5px solid #C2563C",
-                  borderRadius:12,padding:"11px 13px",fontSize:14,color:C.ink,outline:"none",
+                  borderRadius:12,padding:"11px 13px",fontSize:15,color:C.ink,outline:"none",
                   fontFamily:FONT.ui,boxSizing:"border-box",marginBottom:10}} />
               <div style={{display:"flex",gap:6,marginBottom:10,flexWrap:"wrap"}}>
                 {[["all","All"],["barbell","Barbell"],["db","DB"],["kettlebell","KB"],
@@ -3699,7 +3786,7 @@ function HiitBuilderSheet({ open, onClose, onSaveWorkout, onStartPreview }) {
                       {EQUIP_META[ex.equip] && <EquipIcon kind={ex.equip} sz={16} />}
                       <span>{ex.name}</span>
                     </span>
-                    <span style={{fontSize:10,color:C.inkMuted}}>{ex.muscle}</span>
+                    <span style={{fontSize:11,color:C.inkMuted}}>{ex.muscle}</span>
                   </button>
                 ))}
               </div>
@@ -3720,7 +3807,7 @@ function HiitBuilderSheet({ open, onClose, onSaveWorkout, onStartPreview }) {
           <input value={name} onChange={e => setName(e.target.value)}
             placeholder="Workout name (optional)"
             style={{width:"100%",background:C.surfaceAlt,border:"1.5px solid " + C.line,
-              borderRadius:12,padding:"12px 13px",fontSize:14,color:C.ink,outline:"none",
+              borderRadius:12,padding:"12px 13px",fontSize:15,color:C.ink,outline:"none",
               fontFamily:FONT.ui,boxSizing:"border-box",marginBottom:12}} />
           <div style={{display:"flex",gap:10}}>
             <Btn label="Save" onClick={() => handleSave(false)}
@@ -3871,7 +3958,7 @@ function LiveBuilderSheet({ open, onClose, onSaveWorkout }) {
               <input autoFocus value={query} onChange={e => setQuery(e.target.value)}
                 placeholder="Search exercises or muscles…"
                 style={{width:"100%",background:C.surfaceAlt,border:"1.5px solid " + C.sage,
-                  borderRadius:12,padding:"11px 13px",fontSize:14,color:C.ink,outline:"none",
+                  borderRadius:12,padding:"11px 13px",fontSize:15,color:C.ink,outline:"none",
                   fontFamily:FONT.ui,boxSizing:"border-box",marginBottom:10}} />
               {/* Equipment filter chips */}
               <div style={{display:"flex",gap:6,marginBottom:10,flexWrap:"wrap"}}>
@@ -3908,7 +3995,7 @@ function LiveBuilderSheet({ open, onClose, onSaveWorkout }) {
                     </span>
                     <div style={{flex:1}}>
                       <div style={{fontSize:13,fontWeight:600,color:C.ink}}>{ex.name}</div>
-                      <div style={{fontSize:10,color:C.inkMuted}}>
+                      <div style={{fontSize:11,color:C.inkMuted}}>
                         {EQUIP_META[ex.equip].label} {"\u00B7"} {ex.muscle}
                       </div>
                     </div>
@@ -3924,7 +4011,7 @@ function LiveBuilderSheet({ open, onClose, onSaveWorkout }) {
               style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"center",
                 gap:8,background:C.sageFog,border:"1.5px dashed " + C.sageLight,borderRadius:13,
                 padding:"14px",cursor:"pointer",fontFamily:FONT.ui,marginBottom:10}}>
-              <span style={{fontSize:18,color:C.sageDark}}>+</span>
+              <span style={{fontSize:17,color:C.sageDark}}>+</span>
               <span style={{fontSize:13,fontWeight:700,color:C.sageDark}}>
                 Add exercise from library
               </span>
@@ -3980,14 +4067,14 @@ function LiveBuilderSheet({ open, onClose, onSaveWorkout }) {
             <Card style={{padding:"12px 13px",marginBottom:0}}>
               <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}>
                 {ex.grp && (
-                  <span style={{background:C.sageDark,color:C.white,fontSize:10,fontWeight:700,
+                  <span style={{background:C.sageDark,color:C.white,fontSize:11,fontWeight:700,
                     borderRadius:6,padding:"2px 6px",flexShrink:0}}>{ex.grp.toUpperCase()}</span>
                 )}
                 <span style={{flex:1,fontSize:13,fontWeight:600,color:C.ink}}>{ex.name}</span>
                 <button onClick={() => moveEx(i,-1)} style={{background:"none",border:"none",
-                  cursor:"pointer",color:C.inkMuted,fontSize:14,padding:"2px 4px"}}>{"\u2191"}</button>
+                  cursor:"pointer",color:C.inkMuted,fontSize:15,padding:"2px 4px"}}>{"\u2191"}</button>
                 <button onClick={() => moveEx(i,1)} style={{background:"none",border:"none",
-                  cursor:"pointer",color:C.inkMuted,fontSize:14,padding:"2px 4px"}}>{"\u2193"}</button>
+                  cursor:"pointer",color:C.inkMuted,fontSize:15,padding:"2px 4px"}}>{"\u2193"}</button>
                 <button onClick={() => removeEx(i)} style={{background:"none",border:"none",
                   cursor:"pointer",padding:"2px 4px"}}><Ic n="x" sz={14} col={C.inkMuted} /></button>
               </div>
@@ -4003,7 +4090,7 @@ function LiveBuilderSheet({ open, onClose, onSaveWorkout }) {
                 {/* Toggle timed/reps */}
                 <button onClick={() => updateEx(i,"timed",!ex.timed)}
                   style={{background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:8,
-                    padding:"7px 9px",fontSize:10,color:C.inkSoft,cursor:"pointer",
+                    padding:"7px 9px",fontSize:11,color:C.inkSoft,cursor:"pointer",
                     fontFamily:FONT.ui,fontWeight:600,marginBottom:1}}>
                   {ex.timed ? "↺ reps" : "↺ time"}
                 </button>
@@ -4011,32 +4098,32 @@ function LiveBuilderSheet({ open, onClose, onSaveWorkout }) {
                 {ex.weightMode === "weight" ? (
                   <span style={{display:"flex",alignItems:"flex-end",gap:4}}>
                     <span style={{display:"flex",flexDirection:"column",gap:3}}>
-                      <span style={{fontSize:8.5,color:C.inkMuted,textTransform:"uppercase",
+                      <span style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
                         letterSpacing:"0.06em",fontWeight:600,paddingLeft:2}}>Weight</span>
                       <span style={{display:"flex",alignItems:"center",gap:3,background:C.surfaceAlt,
                         border:"1px solid " + C.line,borderRadius:8,padding:"3px 5px"}}>
                         <button onClick={() => updateEx(i,"weight",String(stepWeight(ex.weight,-1)))}
                           style={{background:"none",border:"none",cursor:"pointer",color:C.inkSoft,
-                            fontSize:16,lineHeight:1,padding:"0 2px"}}>{"\u2212"}</button>
+                            fontSize:17,lineHeight:1,padding:"0 2px"}}>{"\u2212"}</button>
                         <input value={ex.weight} inputMode="decimal"
                           onChange={e => updateEx(i,"weight",e.target.value.replace(/[^0-9.]/g,""))}
                           style={{width:32,textAlign:"center",border:"none",background:"none",fontSize:13,
                             color:C.ink,outline:"none",fontFamily:FONT.ui,padding:0}} />
                         <button onClick={() => updateEx(i,"weight",String(stepWeight(ex.weight,1)))}
                           style={{background:"none",border:"none",cursor:"pointer",color:C.inkSoft,
-                            fontSize:16,lineHeight:1,padding:"0 2px"}}>+</button>
-                        <span style={{fontSize:9,color:C.inkMuted}}>kg</span>
+                            fontSize:17,lineHeight:1,padding:"0 2px"}}>+</button>
+                        <span style={{fontSize:11,color:C.inkMuted}}>kg</span>
                       </span>
                     </span>
                     <button onClick={() => updateEx(i,"weightMode","bodyweight")}
                       style={{background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:8,
-                        padding:"7px 8px",fontSize:9,color:C.inkSoft,cursor:"pointer",
+                        padding:"7px 8px",fontSize:11,color:C.inkSoft,cursor:"pointer",
                         fontFamily:FONT.ui,fontWeight:600,marginBottom:1}}>BW</button>
                   </span>
                 ) : (
                   <button onClick={() => updateEx(i,"weightMode","weight")}
                     style={{background:C.sageFog,border:"1px solid " + C.sagePale,borderRadius:8,
-                      padding:"7px 10px",fontSize:10,color:C.sageDark,cursor:"pointer",
+                      padding:"7px 10px",fontSize:11,color:C.sageDark,cursor:"pointer",
                       fontFamily:FONT.ui,fontWeight:600,marginBottom:1}}>
                     {ex.weightMode === "bodyweight" ? "Bodyweight" : "N/A"} {"\u00B7"} add kg
                   </button>
@@ -4049,12 +4136,12 @@ function LiveBuilderSheet({ open, onClose, onSaveWorkout }) {
               </div>
               {usedGroups.length > 0 && (
                 <div style={{display:"flex",gap:5,marginTop:8,alignItems:"center"}}>
-                  <span style={{fontSize:9,color:C.inkMuted}}>Quick group:</span>
+                  <span style={{fontSize:11,color:C.inkMuted}}>Quick group:</span>
                   {usedGroups.concat(usedGroups.length < 6 ? [nextGroupLetter(usedGroups)] : []).map(g => (
                     <button key={g} onClick={() => updateEx(i,"grp",g)}
                       style={{background:ex.grp===g ? C.sageDark : C.surfaceAlt,
                         color:ex.grp===g ? C.white : C.inkSoft,
-                        border:"none",borderRadius:6,padding:"3px 8px",fontSize:10,
+                        border:"none",borderRadius:6,padding:"3px 8px",fontSize:11,
                         fontWeight:700,cursor:"pointer",fontFamily:FONT.ui}}>{g}</button>
                   ))}
                 </div>
@@ -4067,7 +4154,7 @@ function LiveBuilderSheet({ open, onClose, onSaveWorkout }) {
             <Btn label={"Next \u2192"} primary onClick={() => setStep("details")}
               style={{width:"100%",marginTop:8}} />
           )}
-          <div style={{fontSize:10,color:C.inkMuted,lineHeight:1.5,marginTop:12}}>
+          <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:12}}>
             Tip: give two or more exercises the same group letter (A, B…) to make them a superset.
             They'll be grouped as A1, A2… in your workout.
           </div>
@@ -4114,7 +4201,7 @@ function nextGroupLetter(used) {
 function MiniField({ label, value, onChange, w, suffix, placeholder }) {
   return (
     <div style={{display:"flex",flexDirection:"column",gap:3}}>
-      <span style={{fontSize:8.5,color:C.inkMuted,textTransform:"uppercase",
+      <span style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
         letterSpacing:"0.06em",fontWeight:600,paddingLeft:2}}>{label}</span>
       <span style={{display:"flex",alignItems:"center",gap:3}}>
         <input value={value} onChange={e => onChange(e.target.value)}
@@ -4122,7 +4209,7 @@ function MiniField({ label, value, onChange, w, suffix, placeholder }) {
           style={{width:w,background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:8,
             padding:"7px 8px",fontSize:13,color:C.ink,outline:"none",fontFamily:FONT.ui,
             boxSizing:"border-box",textAlign:"center"}} />
-        {suffix && <span style={{fontSize:10,color:C.inkMuted}}>{suffix}</span>}
+        {suffix && <span style={{fontSize:11,color:C.inkMuted}}>{suffix}</span>}
       </span>
     </div>
   );
@@ -4256,7 +4343,7 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
         boxSizing:"border-box",textAlign:"center"}} />
   );
   const fldLbl = (t) => (
-    <span style={{fontSize:8,color:C.inkMuted,textTransform:"uppercase",
+    <span style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
       letterSpacing:"0.05em",fontWeight:600,marginBottom:3,display:"block",textAlign:"center"}}>{t}</span>
   );
 
@@ -4277,7 +4364,7 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
           <input autoFocus value={query} onChange={e => setQuery(e.target.value)}
             placeholder="Search exercises or muscles…"
             style={{width:"100%",background:C.surfaceAlt,border:"1.5px solid " + C.sage,
-              borderRadius:12,padding:"11px 13px",fontSize:14,color:C.ink,outline:"none",
+              borderRadius:12,padding:"11px 13px",fontSize:15,color:C.ink,outline:"none",
               fontFamily:FONT.ui,boxSizing:"border-box",marginBottom:10}} />
           <div style={{display:"flex",gap:6,marginBottom:10,flexWrap:"wrap"}}>
             {[["all","All"],["warmup","Warm-Up"],["barbell","Barbell"],["db","DB"],
@@ -4309,7 +4396,7 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
                 </span>
                 <div style={{flex:1}}>
                   <div style={{fontSize:13,fontWeight:600,color:C.ink}}>{ex.name}</div>
-                  <div style={{fontSize:10,color:C.inkMuted}}>
+                  <div style={{fontSize:11,color:C.inkMuted}}>
                     {EQUIP_META[ex.equip] ? EQUIP_META[ex.equip].label : ex.equip} {"\u00B7"} {ex.muscle}
                   </div>
                 </div>
@@ -4342,13 +4429,13 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
                     <div style={{display:"flex",gap:2,flexShrink:0}}>
                       <button onClick={() => moveEx(si, xi, -1)} aria-label="Move up"
                         style={{background:"none",border:"none",cursor:"pointer",padding:"2px 4px",
-                          color:xi === 0 ? C.line : C.inkSoft,fontSize:14}}>{"\u2191"}</button>
+                          color:xi === 0 ? C.line : C.inkSoft,fontSize:15}}>{"\u2191"}</button>
                       <button onClick={() => moveEx(si, xi, 1)} aria-label="Move down"
                         style={{background:"none",border:"none",cursor:"pointer",padding:"2px 4px",
-                          color:xi === sec.exercises.length-1 ? C.line : C.inkSoft,fontSize:14}}>{"\u2193"}</button>
+                          color:xi === sec.exercises.length-1 ? C.line : C.inkSoft,fontSize:15}}>{"\u2193"}</button>
                       <button onClick={() => removeEx(si, xi)} aria-label="Remove"
                         style={{background:"none",border:"none",cursor:"pointer",padding:"2px 4px",
-                          color:C.terracotta,fontSize:14}}>{"\u00D7"}</button>
+                          color:C.terracotta,fontSize:15}}>{"\u00D7"}</button>
                     </div>
                   </div>
                   <div style={{display:"flex",gap:7,alignItems:"flex-end",flexWrap:"wrap"}}>
@@ -4387,7 +4474,7 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
                 style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"center",gap:7,
                   background:C.sageFog,border:"1.5px dashed " + C.sageLight,borderRadius:11,
                   padding:"10px",cursor:"pointer",fontFamily:FONT.ui}}>
-                <span style={{fontSize:16,color:C.sageDark}}>+</span>
+                <span style={{fontSize:17,color:C.sageDark}}>+</span>
                 <span style={{fontSize:12,fontWeight:600,color:C.sageDark}}>Add exercise</span>
               </button>
             </div>
@@ -4624,7 +4711,7 @@ function WorkoutBuilderSheet({ open, onClose, onSaveWorkout, editWorkout, onDele
                   style={{maxWidth:"100%",maxHeight:150,borderRadius:9,objectFit:"contain"}} />
               : <div style={{fontSize:12,color:C.inkSoft}}>
                   {"📸"} <strong>Add a screenshot of your plan</strong> (optional)
-                  <div style={{fontSize:10,color:C.inkMuted,marginTop:3}}>
+                  <div style={{fontSize:11,color:C.inkMuted,marginTop:3}}>
                     It stays on screen while you type the exercises below
                   </div>
                 </div>}
@@ -4661,7 +4748,7 @@ function WorkoutBuilderSheet({ open, onClose, onSaveWorkout, editWorkout, onDele
             Exercises {"\u00B7"} one per line
           </div>
           <div style={{background:C.surfaceAlt,borderRadius:10,padding:"8px 12px",
-            marginBottom:8,fontSize:10,color:C.inkMuted,lineHeight:1.7,
+            marginBottom:8,fontSize:11,color:C.inkMuted,lineHeight:1.7,
             fontFamily:"monospace",whiteSpace:"pre"}}>
 {"Warm Up:\nCat Cow\nSuperset 1:\nLat Pulldown 3x10 68kg\nDepth Drops 3x5"}
           </div>
@@ -4669,7 +4756,7 @@ function WorkoutBuilderSheet({ open, onClose, onSaveWorkout, editWorkout, onDele
             placeholder={"Section name:\nExercise  sets x reps  weight kg"}
             style={{width:"100%",background:C.surfaceAlt,
               border:"1.5px solid " + (exCnt ? C.sage : C.line),
-              borderRadius:13,padding:"11px 13px",fontSize:12.5,color:C.ink,
+              borderRadius:13,padding:"11px 13px",fontSize:13,color:C.ink,
               resize:"vertical",minHeight:120,outline:"none",
               fontFamily:"monospace",lineHeight:1.7,boxSizing:"border-box",
               marginBottom:10}} />
@@ -4678,7 +4765,7 @@ function WorkoutBuilderSheet({ open, onClose, onSaveWorkout, editWorkout, onDele
           {exCnt > 0 && (
             <div style={{background:C.sageFog,borderRadius:13,
               border:"1px solid " + C.sagePale,padding:"10px 14px",marginBottom:14}}>
-              <div style={{fontSize:10,fontWeight:700,color:C.sage,
+              <div style={{fontSize:11,fontWeight:700,color:C.sage,
                 textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:7}}>
                 {"\u2713"} {exCnt} exercises {"\u00B7"} {secs.length} section{secs.length > 1 ? "s" : ""}
               </div>
@@ -4759,11 +4846,13 @@ function GoalRing({ value, target, col, label }) {
         <div style={{textAlign:"center"}}>
           <span style={{fontFamily:FONT.display,fontSize:15,
             color:done ? col : C.ink,lineHeight:1}}>{value}</span>
-          <span style={{fontSize:9,color:C.inkMuted}}>/{target}</span>
+          <span style={{fontSize:11,color:C.inkMuted}}>/{target}</span>
         </div>
       </div>
-      <div style={{fontSize:8.5,color:done ? col : C.inkMuted,fontWeight:600,
-        textTransform:"uppercase",letterSpacing:"0.06em"}}>
+      {/* Tight tracking and no wrap: at the 11px floor "STRENGTH ✓" would
+         otherwise break to a second line and knock the rings out of line. */}
+      <div style={{fontSize:11,color:done ? col : C.inkMuted,fontWeight:600,
+        textTransform:"uppercase",letterSpacing:"0.01em",whiteSpace:"nowrap"}}>
         {done ? label + " \u2713" : label}
       </div>
     </div>
@@ -4883,15 +4972,15 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
               style={{width:"100%",display:"flex",alignItems:"center",gap:11,padding:"13px 14px",
                 background:C.sageFog,border:"1.5px dashed " + C.sageLight,borderRadius:13,
                 cursor:"pointer",fontFamily:FONT.ui,marginBottom:14}}>
-              <span style={{fontSize:18}}>{"📷"}</span>
+              <span style={{fontSize:17}}>{"📷"}</span>
               <div style={{textAlign:"left"}}>
                 <div style={{fontSize:13,fontWeight:700,color:C.sageDark}}>
                   Scan a {isWalk ? "walk" : "run"} screenshot
                 </div>
-                <div style={{fontSize:10.5,color:C.inkMuted}}>Auto-fill from a photo of your tracker</div>
+                <div style={{fontSize:11,color:C.inkMuted}}>Auto-fill from a photo of your tracker</div>
               </div>
             </button>
-            <div style={{textAlign:"center",fontSize:10.5,color:C.inkMuted,
+            <div style={{textAlign:"center",fontSize:11,color:C.inkMuted,
               textTransform:"uppercase",letterSpacing:"0.1em",margin:"0 0 12px"}}>
               or enter manually
             </div>
@@ -4908,7 +4997,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
           <div style={{display:"flex",alignItems:"center",gap:7,margin:"-4px 0 14px",
             padding:"9px 12px",background:C.sageFog,borderRadius:10}}>
             <Ic n="fire" sz={13} col={C.terracotta} />
-            <span style={{fontSize:11.5,color:C.inkMid}}>
+            <span style={{fontSize:12,color:C.inkMid}}>
               Estimated <strong style={{color:C.terracotta}}>~{estCal} kcal</strong>
               {profile && profile.weightKg ? "" : " — add your weight in Settings for a closer figure"}
             </span>
@@ -4988,7 +5077,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
           const isRun = e.type === "run";
           return (
             <div>
-              <div style={{fontSize:13.5,fontWeight:600,color:C.ink,marginBottom:14}}>
+              <div style={{fontSize:13,fontWeight:600,color:C.ink,marginBottom:14}}>
                 {e.label}
               </div>
               <Field label="Date" type="date" value={e.date}
@@ -5073,12 +5162,12 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
                       <ActIcon kind={workoutIconKind(wk)} sz={21} />
                     </div>
                     <div style={{flex:1,minWidth:0}}>
-                      <div style={{fontSize:14,fontWeight:600,color:C.ink}}>{wk.label}</div>
+                      <div style={{fontSize:15,fontWeight:600,color:C.ink}}>{wk.label}</div>
                       <div style={{fontSize:11,color:C.inkMuted,marginTop:2}}>
                         {wk.sections.reduce((a,s) => a + s.exercises.length, 0)} exercises
                       </div>
                     </div>
-                    <div style={{color:C.sageLight,fontSize:18}}>{"\u203A"}</div>
+                    <div style={{color:C.sageLight,fontSize:17}}>{"\u203A"}</div>
                   </button>
                 ))}
               </div>
@@ -5094,12 +5183,12 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
             style={{width:"100%",display:"flex",alignItems:"center",gap:11,padding:"13px 14px",
               background:C.sageFog,border:"1.5px dashed " + C.sageLight,borderRadius:13,
               cursor:"pointer",fontFamily:FONT.ui}}>
-            <span style={{fontSize:18}}>{"🏗️"}</span>
+            <span style={{fontSize:17}}>{"🏗️"}</span>
             <div style={{textAlign:"left"}}>
               <div style={{fontSize:13,fontWeight:700,color:C.sageDark}}>
                 Build a {wkFilter === "hiit" ? "HIIT workout" : "workout"}
               </div>
-              <div style={{fontSize:10.5,color:C.inkMuted}}>
+              <div style={{fontSize:11,color:C.inkMuted}}>
                 {wkFilter === "hiit" ? "Design an EMOM, AMRAP or Tabata" : "Pick exercises, sets, reps and rest"}
               </div>
             </div>
@@ -5109,10 +5198,10 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
               style={{width:"100%",display:"flex",alignItems:"center",gap:11,padding:"13px 14px",
                 background:C.surface,border:"1px solid " + C.line,borderRadius:13,
                 cursor:"pointer",fontFamily:FONT.ui}}>
-              <span style={{fontSize:18}}>{"📷"}</span>
+              <span style={{fontSize:17}}>{"📷"}</span>
               <div style={{textAlign:"left"}}>
                 <div style={{fontSize:13,fontWeight:700,color:C.ink}}>Build from a screenshot</div>
-                <div style={{fontSize:10.5,color:C.inkMuted}}>Add a new workout from a plan photo</div>
+                <div style={{fontSize:11,color:C.inkMuted}}>Add a new workout from a plan photo</div>
               </div>
             </button>
           )}
@@ -5141,7 +5230,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
                 display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
                 <ActIcon kind={b.kind} sz={18} />
               </div>
-              <span style={{fontSize:13.5,fontWeight:600,color:C.ink}}>{b.label}</span>
+              <span style={{fontSize:13,fontWeight:600,color:C.ink}}>{b.label}</span>
             </button>
           ))}
         </div>
@@ -5178,23 +5267,23 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
       <div className="fu" style={{marginBottom:8,display:"flex",
         alignItems:"flex-start",justifyContent:"space-between"}}>
         <div style={{display:"inline-block"}}>
-          <div style={{fontFamily:FONT.display,fontSize:38,color:C.ink,
+          <div style={{fontFamily:FONT.display,fontSize:40,color:C.ink,
             lineHeight:1,letterSpacing:"-0.02em"}}>
             <span style={{color:C.sageDark}}>C</span>a<span style={{color:C.sageDark}}>d</span>e<span style={{color:C.sageDark}}>n</span>c<span style={{color:C.sageDark}}>e</span>
           </div>
-          <div style={{fontSize:9,color:C.inkSoft,marginTop:6,letterSpacing:"0.3em",
+          <div style={{fontSize:11,color:C.inkSoft,marginTop:6,letterSpacing:"0.3em",
             textTransform:"uppercase",fontWeight:500,textAlign:"center",
             paddingLeft:"0.3em"}}>
             Every Day
           </div>
         </div>
         <div style={{textAlign:"right",marginTop:3,maxWidth:"48%",flexShrink:1}}>
-          <div style={{fontSize:14,color:C.ink,fontWeight:600,lineHeight:1.15,
+          <div style={{fontSize:15,color:C.ink,fontWeight:600,lineHeight:1.15,
             fontFamily:FONT.ui}}>
             {greetingBase}
           </div>
           {greetingName && (
-            <div style={{fontSize:19,color:C.sage,fontWeight:700,lineHeight:1.1,
+            <div style={{fontSize:20,color:C.sage,fontWeight:700,lineHeight:1.1,
               letterSpacing:"-0.01em",fontFamily:FONT.ui,marginTop:1}}>
               {greetingName}
             </div>
@@ -5216,14 +5305,14 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
               {"🌙"}
             </div>
             <div style={{flex:1}}>
-              <div style={{fontSize:8.5,fontWeight:700,color:C.sage,
+              <div style={{fontSize:11,fontWeight:700,color:C.sage,
                 textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:1}}>
                 Recovery
               </div>
               <div style={{fontFamily:FONT.display,fontSize:15,color:C.ink,lineHeight:1.1}}>
                 {trainStreak} hard days in a row
               </div>
-              <div style={{fontSize:9.5,color:C.inkMuted,marginTop:1}}>
+              <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
                 Consider a rest day, or some light mobility work
               </div>
             </div>
@@ -5245,14 +5334,14 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
               <ActIcon kind={workoutIconKind(upNext.wk)} sz={20} />
             </div>
             <div style={{flex:1}}>
-              <div style={{fontSize:8.5,fontWeight:700,color:C.sage,
+              <div style={{fontSize:11,fontWeight:700,color:C.sage,
                 textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:1}}>
                 Up Next
               </div>
               <div style={{fontFamily:FONT.display,fontSize:15,color:C.ink,lineHeight:1.1}}>
                 {upNext.wk.label}
               </div>
-              <div style={{fontSize:9.5,color:C.inkMuted,marginTop:1}}>
+              <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
                 {upNext.last
                   ? (daysSince === 0 ? "done today"
                     : daysSince === 1 ? "last done yesterday"
@@ -5271,7 +5360,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
       {/* ── Weekly goal rings ── */}
       <Card className="fu" style={{padding:"11px 16px 9px",marginBottom:10,animationDelay:"0.06s"}}>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:7}}>
-          <span style={{fontSize:10.5,fontWeight:600,color:C.inkSoft,
+          <span style={{fontSize:11,fontWeight:600,color:C.inkSoft,
             textTransform:"uppercase",letterSpacing:"0.1em"}}>
             This Week's Goals
           </span>
@@ -5307,7 +5396,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
 
         <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",marginBottom:5}}>
           {["M","T","W","T","F","S","S"].map((d, i) => (
-            <div key={i} style={{textAlign:"center",fontSize:9,fontWeight:700,color:C.inkMuted}}>
+            <div key={i} style={{textAlign:"center",fontSize:11,fontWeight:700,color:C.inkMuted}}>
               {d}
             </div>
           ))}
@@ -5335,7 +5424,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
                   background:isToday ? C.sage : active ? C.sageFog : "transparent",
                   display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",
                   cursor:"pointer",padding:0,fontFamily:FONT.ui}}>
-                <div style={{fontSize:10,
+                <div style={{fontSize:11,
                   fontWeight:isToday ? 700 : active ? 600 : 400,
                   color:isToday ? C.white : active ? C.sageDark : C.inkMuted,
                   lineHeight:1}}>
@@ -5358,7 +5447,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
                   </div>
                 )}
                 {!active && !isToday && iso < todayStr && iso >= firstSessionDate && (
-                  <div style={{fontSize:6.5,fontWeight:700,color:C.sageLight,
+                  <div style={{fontSize:11,fontWeight:700,color:C.sageLight,
                     letterSpacing:"0.08em",marginTop:2,lineHeight:1}}>
                     REST
                   </div>
@@ -5381,7 +5470,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
             ].map(item => (
               <div key={item.label} style={{display:"flex",alignItems:"center",gap:4}}>
                 <ActIcon kind={item.kind} sz={13} />
-                <span style={{fontSize:9,color:C.inkMuted,fontWeight:500}}>{item.label}</span>
+                <span style={{fontSize:11,color:C.inkMuted,fontWeight:500}}>{item.label}</span>
               </div>
             ))}
           </div>
@@ -5461,7 +5550,7 @@ function ShareWorkoutSheet({ wk, onClose }) {
         {[["anyone","📤 To anyone"],["app","🔗 To a Cadence user"]].map(([id, lbl]) => (
           <button key={id} onClick={() => setTab(id)}
             style={{flex:1,padding:"8px 0",border:"none",cursor:"pointer",borderRadius:8,
-              fontFamily:FONT.ui,fontSize:11.5,fontWeight:600,
+              fontFamily:FONT.ui,fontSize:12,fontWeight:600,
               background:tab === id ? C.surface : "transparent",
               color:tab === id ? C.ink : C.inkMuted,
               boxShadow:tab === id ? "0 1px 4px " + C.shadow : "none"}}>
@@ -5486,21 +5575,21 @@ function ShareWorkoutSheet({ wk, onClose }) {
                 <div style={{fontFamily:FONT.display,fontSize:20,color:C.ink,lineHeight:1.1}}>
                   {wk.label}
                 </div>
-                <div style={{fontSize:10.5,color:C.inkMuted,marginTop:2}}>
+                <div style={{fontSize:11,color:C.inkMuted,marginTop:2}}>
                   {wk.sections.reduce((a, s) => a + s.exercises.length, 0)} exercises {"\u00B7"} via Cadence
                 </div>
               </div>
             </div>
             {wk.sections.map((sec, si) => (
               <div key={si} style={{marginBottom:13}}>
-                <div style={{fontSize:10,fontWeight:700,color:C.sage,
+                <div style={{fontSize:11,fontWeight:700,color:C.sage,
                   textTransform:"uppercase",letterSpacing:"0.09em",marginBottom:6}}>
                   {sec.title}
                 </div>
                 {sec.exercises.map((ex, ei) => (
                   <div key={ei} style={{display:"flex",justifyContent:"space-between",
                     alignItems:"baseline",padding:"4px 0",gap:10}}>
-                    <span style={{fontSize:12.5,color:C.ink}}>{ex.name}</span>
+                    <span style={{fontSize:13,color:C.ink}}>{ex.name}</span>
                     <span style={{fontSize:11,color:C.inkSoft,whiteSpace:"nowrap",flexShrink:0}}>
                       {[ex.sets ? ex.sets + (ex.sets>1?" sets":" set") : null,
                         ex.reps && ex.reps !== "-" ? ex.reps : null,
@@ -5511,7 +5600,7 @@ function ShareWorkoutSheet({ wk, onClose }) {
                 ))}
               </div>
             ))}
-            <div style={{textAlign:"center",fontSize:9,color:C.inkMuted,
+            <div style={{textAlign:"center",fontSize:11,color:C.inkMuted,
               marginTop:6,paddingTop:10,borderTop:"1px solid " + C.lineSoft,
               letterSpacing:"0.15em",textTransform:"uppercase"}}>
               Cadence {"\u00B7"} Every Day
@@ -5525,7 +5614,7 @@ function ShareWorkoutSheet({ wk, onClose }) {
             <Btn label="Share" primary onClick={() => nativeShare(shareText, "text")}
               style={{flex:1}} icon="share" />
           </div>
-          <div style={{fontSize:10.5,color:C.inkMuted,lineHeight:1.5,marginTop:12}}>
+          <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:12}}>
             {canShare
               ? <span><strong>Tip:</strong> "Share" opens your phone's share menu (Messages, WhatsApp, email…). To send the card above as an image, screenshot it.</span>
               : <span><strong>Note:</strong> your browser doesn't support the share menu, so "Share" copies the plan to your clipboard — paste it into any app. To send the card above as an image, screenshot it.</span>}
@@ -5534,7 +5623,7 @@ function ShareWorkoutSheet({ wk, onClose }) {
       ) : (
         <div>
           {/* Share link (#9) — opening it offers to add this workout, no paste needed */}
-          <div style={{fontSize:12.5,color:C.inkMid,lineHeight:1.6,marginBottom:10}}>
+          <div style={{fontSize:13,color:C.inkMid,lineHeight:1.6,marginBottom:10}}>
             Send a link. When another Cadence user opens it, the app offers to add this
             workout — no copying or pasting.
           </div>
@@ -5555,14 +5644,14 @@ function ShareWorkoutSheet({ wk, onClose }) {
 
           <div style={{height:1,background:C.line,margin:"0 0 16px"}} />
 
-          <div style={{fontSize:12.5,color:C.inkMid,lineHeight:1.6,marginBottom:14}}>
+          <div style={{fontSize:13,color:C.inkMid,lineHeight:1.6,marginBottom:14}}>
             Or send the raw code — they paste it into
             <strong> Add {"\u2192"} Build {"\u2192"} paste code</strong> for an exact copy.
           </div>
           <div onClick={() => copy(code, "code")}
             style={{background:C.surfaceAlt,border:"1.5px dashed " + C.sageLight,
               borderRadius:12,padding:"13px 14px",marginBottom:12,cursor:"pointer",
-              wordBreak:"break-all",fontSize:10.5,fontFamily:"monospace",
+              wordBreak:"break-all",fontSize:11,fontFamily:"monospace",
               color:C.inkMid,lineHeight:1.5,maxHeight:120,overflowY:"auto"}}>
             {code}
           </div>
@@ -5573,7 +5662,7 @@ function ShareWorkoutSheet({ wk, onClose }) {
             <Btn label="Share" primary onClick={() => nativeShare(code, "code")}
               style={{flex:1}} icon="share" />
           </div>
-          <div style={{fontSize:10.5,color:C.inkMuted,lineHeight:1.5,marginTop:12}}>
+          <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:12}}>
             The code contains the full workout (exercises, sets, reps, weights). No account needed.
           </div>
         </div>
@@ -5595,7 +5684,7 @@ function WorkoutLibrarySheet({ open, onClose, hidden, onAdd }) {
       </div>
       {groups.map(({ folder, items }) => (
         <div key={folder.id} style={{marginBottom:18}}>
-          <div style={{fontSize:11.5,fontWeight:700,color:folder.hue,textTransform:"uppercase",
+          <div style={{fontSize:12,fontWeight:700,color:folder.hue,textTransform:"uppercase",
             letterSpacing:"0.06em",marginBottom:9}}>{folder.label}</div>
           {items.map(wk => {
             const inList = !hiddenSet.has(wk.id);
@@ -5609,7 +5698,7 @@ function WorkoutLibrarySheet({ open, onClose, hidden, onAdd }) {
                 </div>
                 <div style={{flex:1,minWidth:0}}>
                   <div style={{fontSize:13,fontWeight:600,color:C.ink}}>{wk.label}</div>
-                  <div style={{fontSize:10.5,color:C.inkMuted,marginTop:1}}>{exN} exercises</div>
+                  <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>{exN} exercises</div>
                 </div>
                 {inList ? (
                   <span style={{fontSize:11,fontWeight:600,color:C.sageDark,display:"flex",
@@ -5676,18 +5765,18 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
               <ActIcon kind={workoutIconKind(wk)} sz={22} />
             </div>
             <div style={{minWidth:0}}>
-              <div style={{fontFamily:FONT.display,fontSize:16,color:C.ink,lineHeight:1.1,
+              <div style={{fontFamily:FONT.display,fontSize:17,color:C.ink,lineHeight:1.1,
                 display:"flex",alignItems:"center",gap:7,flexWrap:"wrap"}}>
                 {wk.label}
                 {wk.starter && (
-                  <span style={{fontFamily:FONT.ui,fontSize:9,fontWeight:700,
+                  <span style={{fontFamily:FONT.ui,fontSize:11,fontWeight:700,
                     textTransform:"uppercase",letterSpacing:"0.06em",color:C.sageDark,
                     background:C.sageFog,borderRadius:6,padding:"2px 6px",lineHeight:1.2}}>
                     Starter
                   </span>
                 )}
               </div>
-              <div style={{fontSize:10.5,color:C.inkMuted,marginTop:2}}>
+              <div style={{fontSize:11,color:C.inkMuted,marginTop:2}}>
                 {wk.sections.reduce((a, s) => a + s.exercises.length, 0)} exercises
                 {cnt > 0 ? " \u00B7 " + cnt + "x done" : " \u00B7 New"}
                 {last ? " \u00B7 last " + fmtDate(last.date) : ""}
@@ -5717,28 +5806,28 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
                 background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:11,
                 padding:"10px 4px",cursor:"pointer",fontFamily:FONT.ui}}>
               <Ic n="edit" sz={16} col={C.sageDark} />
-              <span style={{fontSize:10.5,fontWeight:600,color:C.inkMid}}>Edit</span>
+              <span style={{fontSize:11,fontWeight:600,color:C.inkMid}}>Edit</span>
             </button>
             <button onClick={(e) => { e.stopPropagation(); setMenu(false); setShareWk(wk); }}
               style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:4,
                 background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:11,
                 padding:"10px 4px",cursor:"pointer",fontFamily:FONT.ui}}>
               <Ic n="share" sz={16} col={C.sky} />
-              <span style={{fontSize:10.5,fontWeight:600,color:C.inkMid}}>Share</span>
+              <span style={{fontSize:11,fontWeight:600,color:C.inkMid}}>Share</span>
             </button>
             <button onClick={(e) => { e.stopPropagation(); setConfirmDel(true); }}
               style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:4,
                 background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:11,
                 padding:"10px 4px",cursor:"pointer",fontFamily:FONT.ui}}>
               <Ic n="trash" sz={16} col={C.terracotta} />
-              <span style={{fontSize:10.5,fontWeight:600,color:C.inkMid}}>Delete</span>
+              <span style={{fontSize:11,fontWeight:600,color:C.inkMid}}>Delete</span>
             </button>
           </div>
         )}
 
         {confirmDel && (
           <div style={{padding:"0 15px 13px",display:"flex",alignItems:"center",gap:8}}>
-            <span style={{flex:1,fontSize:11.5,color:C.inkMid}}>
+            <span style={{flex:1,fontSize:12,color:C.inkMid}}>
               Delete "{wk.label}"?
             </span>
             <button onClick={(e) => { e.stopPropagation(); setConfirmDel(false); setMenu(false); }}
@@ -5802,7 +5891,7 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
               <Ic n="dumbbell" sz={22} col={C.sageDark} />
             </div>
             <div style={{flex:1}}>
-              <div style={{fontSize:14,fontWeight:700,color:C.ink}}>Ready-made workouts</div>
+              <div style={{fontSize:15,fontWeight:700,color:C.ink}}>Ready-made workouts</div>
               <div style={{fontSize:11,color:C.inkMuted,marginTop:2,lineHeight:1.4}}>
                 Browse the built-in library and add any to your list
               </div>
@@ -5814,11 +5903,11 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
               background:C.surface,border:"1px solid " + C.line,borderRadius:14,
               cursor:"pointer",textAlign:"left",fontFamily:FONT.ui}}>
             <div style={{width:46,height:46,borderRadius:13,background:C.sageFog,
-              display:"flex",alignItems:"center",justifyContent:"center",fontSize:22,flexShrink:0}}>
+              display:"flex",alignItems:"center",justifyContent:"center",fontSize:24,flexShrink:0}}>
               {"🏗️"}
             </div>
             <div style={{flex:1}}>
-              <div style={{fontSize:14,fontWeight:700,color:C.ink}}>Build from exercise library</div>
+              <div style={{fontSize:15,fontWeight:700,color:C.ink}}>Build from exercise library</div>
               <div style={{fontSize:11,color:C.inkMuted,marginTop:2,lineHeight:1.4}}>
                 Search exercises, set reps, weight, rest and supersets
               </div>
@@ -5834,7 +5923,7 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
               <ActIcon kind="hiit" sz={24} />
             </div>
             <div style={{flex:1}}>
-              <div style={{fontSize:14,fontWeight:700,color:C.ink}}>HIIT workout</div>
+              <div style={{fontSize:15,fontWeight:700,color:C.ink}}>HIIT workout</div>
               <div style={{fontSize:11,color:C.inkMuted,marginTop:2,lineHeight:1.4}}>
                 EMOM, AMRAP or Tabata with a built-in interval timer
               </div>
@@ -5846,11 +5935,11 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
               background:C.surface,border:"1px solid " + C.line,borderRadius:14,
               cursor:"pointer",textAlign:"left",fontFamily:FONT.ui}}>
             <div style={{width:46,height:46,borderRadius:13,background:C.sageFog,
-              display:"flex",alignItems:"center",justifyContent:"center",fontSize:22,flexShrink:0}}>
+              display:"flex",alignItems:"center",justifyContent:"center",fontSize:24,flexShrink:0}}>
               {"📸"}
             </div>
             <div style={{flex:1}}>
-              <div style={{fontSize:14,fontWeight:700,color:C.ink}}>Add from screenshot</div>
+              <div style={{fontSize:15,fontWeight:700,color:C.ink}}>Add from screenshot</div>
               <div style={{fontSize:11,color:C.inkMuted,marginTop:2,lineHeight:1.4}}>
                 Upload a plan photo and type the exercises
               </div>
@@ -5865,7 +5954,7 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
         onStart={id => { setShowLibrary(false); onStart(id); }} />
 
       <div className="fu" style={{marginBottom:18}}>
-        <div style={{fontFamily:FONT.display,fontSize:30,color:C.ink,letterSpacing:"-0.01em"}}>
+        <div style={{fontFamily:FONT.display,fontSize:28,color:C.ink,letterSpacing:"-0.01em"}}>
           Train
         </div>
         <div style={{fontSize:12,color:C.inkSoft,marginTop:3}}>
@@ -5882,14 +5971,14 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
           boxShadow:"0 6px 18px " + C.sage + "44"}}>
         <div style={{width:42,height:42,borderRadius:12,
           background:"rgba(255,255,255,0.18)",display:"flex",alignItems:"center",
-          justifyContent:"center",fontSize:21,flexShrink:0}}>{"✨"}</div>
+          justifyContent:"center",fontSize:20,flexShrink:0}}>{"✨"}</div>
         <div style={{flex:1}}>
-          <div style={{fontSize:16,fontWeight:700,color:C.white}}>New Workout</div>
+          <div style={{fontSize:17,fontWeight:700,color:C.white}}>New Workout</div>
           <div style={{fontSize:11,color:"rgba(255,255,255,0.85)",marginTop:1}}>
             Build from the library or scan a screenshot
           </div>
         </div>
-        <div style={{color:"rgba(255,255,255,0.9)",fontSize:22,flexShrink:0}}>{"\u203A"}</div>
+        <div style={{color:"rgba(255,255,255,0.9)",fontSize:24,flexShrink:0}}>{"\u203A"}</div>
       </button>
 
       {folders.map((folder, fi) => {
@@ -5944,7 +6033,7 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
                           color:folder.id === "hiit" ? "#C2563C" : C.sageDark}}>
                           {folder.id === "hiit" ? "Build your first HIIT workout" : "Build a workout"}
                         </div>
-                        <div style={{fontSize:10.5,color:C.inkMuted,marginTop:1}}>
+                        <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
                           {folder.id === "hiit"
                             ? "EMOM, AMRAP or Tabata with a timer"
                             : "No workouts here yet — tap to add one"}
@@ -5981,7 +6070,7 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
    never changes when you switch range, while the range average does. `fmt`
    formats both the headline and the delta (e.g. minutes as m:ss). (#v4.6.3) */
 function Trend({ series, label, col, target, decimals = 0, lowerBetter,
-                 value, deltaValue, fmt, note }) {
+                 value, deltaValue, fmt, note, onWhy }) {
   if (!series || series.length < 2) return null;
   const vals = series.map(p => p.v);
   let lo = Math.min(...vals), hi = Math.max(...vals);
@@ -6003,12 +6092,12 @@ function Trend({ series, label, col, target, decimals = 0, lowerBetter,
   return (
     <Card style={{padding:"13px 15px",marginBottom:8}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:8}}>
-        <span style={{fontSize:10,fontWeight:600,color:C.inkSoft,
+        <span style={{fontSize:11,fontWeight:600,color:C.inkSoft,
           textTransform:"uppercase",letterSpacing:"0.08em"}}>{label}</span>
         <span style={{display:"flex",alignItems:"baseline",gap:7}}>
-          <span style={{fontFamily:FONT.display,fontSize:19,color:col}}>{fmtV(shown)}</span>
+          <span style={{fontFamily:FONT.display,fontSize:20,color:col}}>{fmtV(shown)}</span>
           {delta !== 0 && (
-            <span style={{fontSize:10.5,fontWeight:700,
+            <span style={{fontSize:11,fontWeight:700,
               color:good ? C.sageDark : C.inkMuted}}>
               {fmtD(delta)}
             </span>
@@ -6016,7 +6105,10 @@ function Trend({ series, label, col, target, decimals = 0, lowerBetter,
         </span>
       </div>
       {note && (
-        <div style={{fontSize:9.5,color:C.inkMuted,marginTop:-4,marginBottom:8}}>{note}</div>
+        <div onClick={onWhy} style={{fontSize:11,color:C.inkMuted,marginTop:-4,
+          marginBottom:8,cursor:onWhy ? "pointer" : "default"}}>
+          {note}{onWhy && <span style={{color:C.sageLight}}>{" \u24D8"}</span>}
+        </div>
       )}
       <svg width="100%" height={H} viewBox={"0 0 " + W + " " + H} preserveAspectRatio="none"
         style={{display:"block",overflow:"visible"}}>
@@ -6028,7 +6120,7 @@ function Trend({ series, label, col, target, decimals = 0, lowerBetter,
           strokeLinejoin="round" strokeLinecap="round" />
         <circle cx={x(series.length - 1)} cy={y(last)} r="3" fill={col} />
       </svg>
-      <div style={{display:"flex",justifyContent:"space-between",fontSize:9,
+      <div style={{display:"flex",justifyContent:"space-between",fontSize:11,
         color:C.inkMuted,marginTop:6}}>
         <span>{fmtDate(series[0].date)}</span>
         {target != null && (
@@ -6060,7 +6152,7 @@ function MonthCompare({ title, kind, thisM, lastM, thisLabel, lastLabel, fmtDur 
           <ActIcon kind={kind} sz={16} />
         </div>
         <span style={{fontSize:13,fontWeight:700,color:C.ink}}>{title}</span>
-        <span style={{fontSize:10,color:C.inkMuted,marginLeft:"auto"}}>
+        <span style={{fontSize:11,color:C.inkMuted,marginLeft:"auto"}}>
           {thisLabel} vs {lastLabel}
         </span>
       </div>
@@ -6072,7 +6164,7 @@ function MonthCompare({ title, kind, thisM, lastM, thisLabel, lastLabel, fmtDur 
             <div style={{display:"flex",justifyContent:"space-between",marginBottom:5}}>
               <span style={{fontSize:11,color:C.inkSoft}}>{r.label}</span>
               {d !== null && (
-                <span style={{fontSize:10,fontWeight:700,
+                <span style={{fontSize:11,fontWeight:700,
                   color: d >= 0 ? C.sageDark : C.terracotta}}>
                   {d >= 0 ? "+" : ""}{d}%
                 </span>
@@ -6080,24 +6172,24 @@ function MonthCompare({ title, kind, thisM, lastM, thisLabel, lastLabel, fmtDur 
             </div>
             {/* this month bar */}
             <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:4}}>
-              <span style={{fontSize:9,color:C.inkMuted,width:30,flexShrink:0}}>{thisLabel}</span>
+              <span style={{fontSize:11,color:C.inkMuted,width:30,flexShrink:0}}>{thisLabel}</span>
               <div style={{flex:1,background:C.surfaceAlt,borderRadius:100,height:7}}>
                 <div style={{background:col,height:"100%",borderRadius:100,
                   width:Math.max(2,(r.a/mx)*100)+"%",transition:"width 0.6s"}} />
               </div>
-              <span style={{fontSize:10.5,fontWeight:700,color:C.ink,
+              <span style={{fontSize:11,fontWeight:700,color:C.ink,
                 width:54,textAlign:"right",flexShrink:0}}>
                 {r.fmt(r.a)}{r.unit && " " + r.unit}
               </span>
             </div>
             {/* last month bar */}
             <div style={{display:"flex",alignItems:"center",gap:8}}>
-              <span style={{fontSize:9,color:C.inkMuted,width:30,flexShrink:0}}>{lastLabel}</span>
+              <span style={{fontSize:11,color:C.inkMuted,width:30,flexShrink:0}}>{lastLabel}</span>
               <div style={{flex:1,background:C.surfaceAlt,borderRadius:100,height:7}}>
                 <div style={{background:C.sageLight,height:"100%",borderRadius:100,
                   width:Math.max(2,(r.b/mx)*100)+"%",transition:"width 0.6s"}} />
               </div>
-              <span style={{fontSize:10.5,fontWeight:600,color:C.inkSoft,
+              <span style={{fontSize:11,fontWeight:600,color:C.inkSoft,
                 width:54,textAlign:"right",flexShrink:0}}>
                 {r.fmt(r.b)}{r.unit && " " + r.unit}
               </span>
@@ -6176,7 +6268,10 @@ function weekStartISO(dateISO) {
    them is what produced a 3:05/km "best pace" from a gentle bike ride. */
 const IS_WALK  = s => s.type === "run" && /walk/i.test(s.label || "");
 const IS_CYCLE = s => s.type === "run" && /cycle|cycling|bike|ride/i.test(s.label || "");
-const IS_RUN   = s => s.type === "run" && !IS_WALK(s) && !IS_CYCLE(s);
+const IS_SWIM  = s => s.type === "run" && /swim/i.test(s.label || "");   // #v4.8.0
+// Walks, rides and swims all ride on type "run" so the calendar can colour
+// them; every one of them has to be excluded here or it lands in your pace.
+const IS_RUN   = s => s.type === "run" && !IS_WALK(s) && !IS_CYCLE(s) && !IS_SWIM(s);
 
 function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfile, wks, firstUse,
                        healthSeries }) {
@@ -6184,6 +6279,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const [statTab,    setStatTab]    = useState("overview"); // overview | running | cycling | training | body
   const [showRecords, setShowRecords] = useState(false);
   const [showRideRecords, setShowRideRecords] = useState(false);  // #v4.6.5
+  const [why, setWhy] = useState(null);                           // #v4.8.0
   const [editGoals,  setEditGoals]  = useState(false);
   const workouts  = sessions.filter(s => s.type === "workout");
   const strength  = sessions.filter(s => s.type === "strength");
@@ -6493,6 +6589,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
     { key: "run",      label: "Run",      col: ACT.run.col },
     { key: "walk",     label: "Walk",     col: ACT.walk.col },
     { key: "cycle",    label: "Cycle",    col: ACT.cycle.col },
+    { key: "swim",     label: "Swim",     col: ACT.swim.col },
     { key: "strength", label: "Strength", col: ACT.strength.col },
     { key: "hiit",     label: "HIIT",     col: ACT.hiit.col },
     { key: "core",     label: "Mobility", col: ACT.core.col },
@@ -6502,6 +6599,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
     if (a === ACT.run) return "run";
     if (a === ACT.walk) return "walk";
     if (a === ACT.cycle) return "cycle";
+    if (a === ACT.swim) return "swim";
     if (a === ACT.hiit) return "hiit";
     if (a === ACT.core) return "core";
     return "strength";
@@ -6615,19 +6713,31 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const weekSessions = sessions.filter(s =>
     (new Date() - new Date(s.date + "T00:00:00")) / 86400000 < 7);
 
-  function StatCard({ label, value, icon, col, sub }) {
+  /* `why` keys into EXPLAIN: the label becomes tappable and carries a dot
+     saying whether the figure was measured, calculated or estimated. An
+     estimate that looks identical to a measurement is the thing that makes
+     people trust the wrong number. (#v4.8.0) */
+  function StatCard({ label, value, icon, col, sub, why }) {
+    const ex = why && EXPLAIN[why];
+    const dot = ex && ex.how === "estimated" ? ACT.hiit.col
+              : ex && ex.how === "measured"  ? C.sage : null;
     return (
-      <Card style={{flex:1,padding:"13px 8px",textAlign:"center"}}>
+      <Card style={{flex:1,padding:"13px 8px",textAlign:"center"}}
+        onClick={ex ? () => { haptic(8); setWhy(why); } : undefined}>
         <Ic n={icon} sz={15} col={col || C.sage} />
-        <div style={{fontFamily:FONT.display,fontSize:22,color:C.ink,
+        <div style={{fontFamily:FONT.display,fontSize:24,color:C.ink,
           marginTop:5,lineHeight:1}}>
           {value}
         </div>
-        <div style={{fontSize:9,color:C.inkMuted,textTransform:"uppercase",
-          letterSpacing:"0.08em",marginTop:2}}>
+        <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
+          letterSpacing:"0.08em",marginTop:2,display:"flex",alignItems:"center",
+          justifyContent:"center",gap:4}}>
+          {dot && <span style={{width:5,height:5,borderRadius:3,background:dot,
+            display:"inline-block",flexShrink:0}} />}
           {label}
+          {ex && <span style={{color:C.sageLight,fontSize:11}}>{"\u24D8"}</span>}
         </div>
-        {sub && <div style={{fontSize:9,color:C.inkMuted,marginTop:1}}>{sub}</div>}
+        {sub && <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>{sub}</div>}
       </Card>
     );
   }
@@ -6655,7 +6765,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
 
       {/* ════ RECORDS (#v45) — all-time bests, out of the main scroll ════ */}
       <Sheet open={showRecords} onClose={() => setShowRecords(false)} title="Personal records">
-        <div style={{fontSize:11.5,color:C.inkMuted,lineHeight:1.5,marginTop:-8,marginBottom:14}}>
+        <div style={{fontSize:12,color:C.inkMuted,lineHeight:1.5,marginTop:-8,marginBottom:14}}>
           Best ever at each distance, plus your longest run, from everything logged or
           imported. Rides and walks are kept separate so they can't flatter a running time.
         </div>
@@ -6664,10 +6774,10 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
             borderBottom:"1px solid " + C.lineSoft}}>
             <div style={{width:40,fontFamily:FONT.display,fontSize:15,color:C.sageDark}}>{b.label}</div>
             <div style={{flex:1}}>
-              <div style={{fontFamily:FONT.display,fontSize:18,color:C.ink,lineHeight:1}}>
+              <div style={{fontFamily:FONT.display,fontSize:17,color:C.ink,lineHeight:1}}>
                 {b.allTime ? fmtClock(b.allTime.mins) : "-"}
               </div>
-              <div style={{fontSize:10,color:C.inkMuted,marginTop:3}}>
+              <div style={{fontSize:11,color:C.inkMuted,marginTop:3}}>
                 {b.allTime ? fmtPace(b.allTime.pace) + "/km \u00B7 " + fmtDate(b.allTime.run.date)
                            : "no full " + b.label + " logged yet"}
               </div>
@@ -6690,17 +6800,17 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               borderBottom:"1px solid " + C.lineSoft}}>
               <div style={{width:40,fontFamily:FONT.display,fontSize:15,color:C.sageDark}}>Long</div>
               <div style={{flex:1}}>
-                <div style={{fontFamily:FONT.display,fontSize:18,color:C.ink,lineHeight:1}}>
+                <div style={{fontFamily:FONT.display,fontSize:17,color:C.ink,lineHeight:1}}>
                   {far.distance.toFixed(2)} km
                 </div>
-                <div style={{fontSize:10,color:C.inkMuted,marginTop:3}}>
+                <div style={{fontSize:11,color:C.inkMuted,marginTop:3}}>
                   {(t ? fmtPace(t / far.distance) + "/km \u00B7 " : "") + fmtDate(far.date)}
                 </div>
               </div>
             </div>
           );
         })()}
-        <div style={{fontSize:10.5,color:C.inkMuted,lineHeight:1.5,marginTop:12,marginBottom:4}}>
+        <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:12,marginBottom:4}}>
           1K is the best standalone run of about a kilometre. Cadence stores each
           session's total distance and time, not per-kilometre splits, so it can't
           pull the quickest kilometre out of a longer run — which is why a 1K here
@@ -6723,14 +6833,14 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           return rows.map(([l, v]) => (
             <div key={l} style={{display:"flex",justifyContent:"space-between",
               padding:"9px 0",borderBottom:"1px solid " + C.lineSoft}}>
-              <span style={{fontSize:12.5,color:C.inkMid}}>{l}</span>
-              <span style={{fontSize:12.5,fontWeight:700,
+              <span style={{fontSize:13,color:C.inkMid}}>{l}</span>
+              <span style={{fontSize:13,fontWeight:700,
                 color:v === "not imported" ? C.inkMuted : C.ink}}>{v}</span>
             </div>
           ));
         })()}
         {!vo2Series.length && !rhrSeries.length && (
-          <div style={{fontSize:10.5,color:C.inkMuted,lineHeight:1.5,marginTop:12}}>
+          <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:12}}>
             VO2 max and resting heart rate are read straight from an Apple Health
             export — Cadence never estimates them here. Import export.xml from
             Settings and both fill in, along with your weigh-ins.
@@ -6738,9 +6848,31 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         )}
       </Sheet>
 
+      {/* ════ WHAT THIS FIGURE MEANS (#v4.8.0) ════ */}
+      <Sheet open={!!why} onClose={() => setWhy(null)}
+        title={(why && EXPLAIN[why] && EXPLAIN[why].title) || "About this figure"}>
+        {why && EXPLAIN[why] && (
+          <div>
+            <div style={{display:"inline-flex",alignItems:"center",gap:6,
+              background:EXPLAIN[why].how === "estimated" ? ACT.hiit.col + "1A" : C.sageFog,
+              borderRadius:999,padding:"5px 11px",marginTop:-4,marginBottom:12}}>
+              <span style={{width:6,height:6,borderRadius:3,flexShrink:0,
+                background:EXPLAIN[why].how === "estimated" ? ACT.hiit.col : C.sage}} />
+              <span style={{fontSize:11,fontWeight:700,color:C.ink,
+                textTransform:"uppercase",letterSpacing:"0.06em"}}>
+                {HOW_LABEL[EXPLAIN[why].how]}
+              </span>
+            </div>
+            <div style={{fontSize:13,color:C.inkMid,lineHeight:1.65}}>
+              {EXPLAIN[why].body}
+            </div>
+          </div>
+        )}
+      </Sheet>
+
       {/* ════ CYCLING RECORDS (#v4.6.5) — the ride equivalent of the above ════ */}
       <Sheet open={showRideRecords} onClose={() => setShowRideRecords(false)} title="Cycling records">
-        <div style={{fontSize:11.5,color:C.inkMuted,lineHeight:1.5,marginTop:-8,marginBottom:14}}>
+        <div style={{fontSize:12,color:C.inkMuted,lineHeight:1.5,marginTop:-8,marginBottom:14}}>
           Best ever on the bike, from every ride logged or imported. Runs and walks
           are kept out, so nothing here is a running time in disguise.
         </div>
@@ -6749,10 +6881,10 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
             borderBottom:"1px solid " + C.lineSoft}}>
             <div style={{width:40,fontFamily:FONT.display,fontSize:15,color:C.sageDark}}>{b.label}</div>
             <div style={{flex:1}}>
-              <div style={{fontFamily:FONT.display,fontSize:18,color:C.ink,lineHeight:1}}>
+              <div style={{fontFamily:FONT.display,fontSize:17,color:C.ink,lineHeight:1}}>
                 {b.allTime ? fmtClock(b.allTime.mins) : "-"}
               </div>
-              <div style={{fontSize:10,color:C.inkMuted,marginTop:3}}>
+              <div style={{fontSize:11,color:C.inkMuted,marginTop:3}}>
                 {b.allTime ? fmtSpeed(b.allTime.speed) + " km/h \u00B7 " + fmtDate(b.allTime.run.date)
                            : "no full " + b.label + " ride logged yet"}
               </div>
@@ -6784,13 +6916,13 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               borderBottom:"1px solid " + C.lineSoft}}>
               <div style={{width:40,fontFamily:FONT.display,fontSize:15,color:C.sageDark}}>{lab}</div>
               <div style={{flex:1}}>
-                <div style={{fontFamily:FONT.display,fontSize:18,color:C.ink,lineHeight:1}}>{val}</div>
-                <div style={{fontSize:10,color:C.inkMuted,marginTop:3}}>{sub}</div>
+                <div style={{fontFamily:FONT.display,fontSize:17,color:C.ink,lineHeight:1}}>{val}</div>
+                <div style={{fontSize:11,color:C.inkMuted,marginTop:3}}>{sub}</div>
               </div>
             </div>
           ));
         })()}
-        <div style={{fontSize:10.5,color:C.inkMuted,lineHeight:1.5,marginTop:12,marginBottom:4}}>
+        <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:12,marginBottom:4}}>
           Fastest is an average over a whole ride of {MIN_RIDE_KM}km or more — Cadence has no
           per-kilometre splits, so it can't find your quickest stretch inside a ride,
           and top speed isn't in the data at all.
@@ -6807,14 +6939,14 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           return rows.map(([l, v]) => (
             <div key={l} style={{display:"flex",justifyContent:"space-between",
               padding:"9px 0",borderBottom:"1px solid " + C.lineSoft}}>
-              <span style={{fontSize:12.5,color:C.inkMid}}>{l}</span>
-              <span style={{fontSize:12.5,fontWeight:700,color:C.ink}}>{v}</span>
+              <span style={{fontSize:13,color:C.inkMid}}>{l}</span>
+              <span style={{fontSize:13,fontWeight:700,color:C.ink}}>{v}</span>
             </div>
           ));
         })()}
       </Sheet>
 
-      <div style={{fontFamily:FONT.display,fontSize:30,color:C.ink}}>
+      <div style={{fontFamily:FONT.display,fontSize:28,color:C.ink}}>
         Your Stats
       </div>
       <div style={{fontSize:11,color:C.inkMuted,marginBottom:14}}>
@@ -6827,7 +6959,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         {RANGES.map(r => (
           <button key={r.id} onClick={() => { haptic(6); setRangeId(r.id); }}
             style={{flex:1,padding:"8px 0",border:"none",cursor:"pointer",borderRadius:8,
-              fontFamily:FONT.ui,fontSize:11.5,fontWeight:600,
+              fontFamily:FONT.ui,fontSize:12,fontWeight:600,
               background:rangeId === r.id ? C.surface : "transparent",
               color:rangeId === r.id ? C.ink : C.inkMuted,
               boxShadow:rangeId === r.id ? "0 1px 4px " + C.shadow : "none"}}>
@@ -6859,7 +6991,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       {/* ════ GOALS (#v45) — the numbers you're actually training for ════ */}
       <Card style={{padding:"15px 17px",marginBottom:8}}>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
-          <span style={{fontFamily:FONT.display,fontSize:18,color:C.ink}}>Goals</span>
+          <span style={{fontFamily:FONT.display,fontSize:17,color:C.ink}}>Goals</span>
           <button onClick={() => setEditGoals(v => !v)}
             style={{background:"none",border:"none",cursor:"pointer",color:C.sage,
               fontSize:11,fontWeight:700,fontFamily:FONT.ui}}>
@@ -6872,17 +7004,17 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               ["vo2","VO2 max target",30,80],["perWeek","Sessions / week",1,14]].map(([k,lbl,mn,mx]) => (
               <div key={k} style={{display:"flex",alignItems:"center",justifyContent:"space-between",
                 padding:"8px 0",borderBottom:"1px solid " + C.lineSoft}}>
-                <span style={{fontSize:12.5,color:C.inkMid}}>{lbl}</span>
+                <span style={{fontSize:13,color:C.inkMid}}>{lbl}</span>
                 <div style={{display:"flex",alignItems:"center",gap:10}}>
                   <button onClick={() => setTarget(k, Math.max(mn, targets[k] - (k === "fiveK" || k === "tenK" ? 0.5 : 1)))}
                     style={{width:30,height:30,borderRadius:9,border:"1px solid " + C.line,
-                      background:C.surfaceAlt,cursor:"pointer",fontSize:16,color:C.inkMid}}>{"\u2212"}</button>
+                      background:C.surfaceAlt,cursor:"pointer",fontSize:17,color:C.inkMid}}>{"\u2212"}</button>
                   <span style={{fontFamily:FONT.display,fontSize:17,minWidth:46,textAlign:"center"}}>
                     {k === "fiveK" || k === "tenK" ? fmtClock(targets[k]) : targets[k]}
                   </span>
                   <button onClick={() => setTarget(k, Math.min(mx, targets[k] + (k === "fiveK" || k === "tenK" ? 0.5 : 1)))}
                     style={{width:30,height:30,borderRadius:9,border:"1px solid " + C.line,
-                      background:C.surfaceAlt,cursor:"pointer",fontSize:16,color:C.inkMid}}>+</button>
+                      background:C.surfaceAlt,cursor:"pointer",fontSize:17,color:C.inkMid}}>+</button>
                 </div>
               </div>
             ))}
@@ -6911,7 +7043,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                     <div style={{display:"flex",justifyContent:"space-between",
                       alignItems:"baseline",marginBottom:4}}>
                       <span style={{fontSize:12,color:C.inkMid}}>{r.l}</span>
-                      <span style={{fontSize:11.5,color:C.inkMuted}}>
+                      <span style={{fontSize:12,color:C.inkMuted}}>
                         <strong style={{color:hit ? C.sageDark : C.ink,fontSize:13}}>{r.fmt(r.now)}</strong>
                         {" / "}{r.fmt(r.goal)}
                       </span>
@@ -6927,7 +7059,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           </div>
         )}
         {!editGoals && (
-          <div style={{fontSize:9.5,color:C.inkMuted,lineHeight:1.5,marginTop:11}}>
+          <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:11}}>
             5K and 10K are your best ever at the full distance. VO2 max is your watch's latest reading.
           </div>
         )}
@@ -6935,7 +7067,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
 
       {/* ════ THIS RANGE AT A GLANCE ════ */}
       <Card style={{padding:"15px 17px",marginBottom:8}}>
-        <div style={{fontSize:10,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
+        <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
           letterSpacing:"0.09em",marginBottom:12}}>
           {range.days ? "Last " + range.label.toLowerCase() : "All time"}
         </div>
@@ -6947,10 +7079,10 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
             { v: rangeCycleKm.toFixed(0), l: "Ride km" },
           ].map(item => (
             <div key={item.l} style={{flex:1}}>
-              <div style={{fontFamily:FONT.display,fontSize:21,color:C.sageDark,lineHeight:1}}>
+              <div style={{fontFamily:FONT.display,fontSize:20,color:C.sageDark,lineHeight:1}}>
                 {item.v}
               </div>
-              <div style={{fontSize:9,color:C.inkMuted,textTransform:"uppercase",
+              <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
                 letterSpacing:"0.07em",marginTop:4}}>{item.l}</div>
             </div>
           ))}
@@ -6963,10 +7095,10 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           border:"1px solid " + C.sagePale}}>
           <div style={{display:"flex",justifyContent:"space-between",
             alignItems:"baseline",marginBottom:14}}>
-            <span style={{fontFamily:FONT.display,fontSize:19,color:C.ink}}>
+            <span style={{fontFamily:FONT.display,fontSize:20,color:C.ink}}>
               {monthName}
             </span>
-            <span style={{fontSize:10,color:C.sage,fontWeight:700,
+            <span style={{fontSize:11,color:C.sage,fontWeight:700,
               textTransform:"uppercase",letterSpacing:"0.1em"}}>
               This month
             </span>
@@ -6979,10 +7111,10 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               { v: monthSummary.km.toFixed(1), l: "Km" },
             ].map(item => (
               <div key={item.l} style={{flex:1}}>
-                <div style={{fontFamily:FONT.display,fontSize:23,color:C.sageDark,lineHeight:1}}>
+                <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark,lineHeight:1}}>
                   {item.v}
                 </div>
-                <div style={{fontSize:9,color:C.inkMuted,textTransform:"uppercase",
+                <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
                   letterSpacing:"0.07em",marginTop:4}}>{item.l}</div>
               </div>
             ))}
@@ -7005,10 +7137,10 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               <Ic n="body" sz={18} col={C.sage} />
             </div>
             <div>
-              <div style={{fontSize:16,fontWeight:700,color:C.ink}}>
+              <div style={{fontSize:17,fontWeight:700,color:C.ink}}>
                 {weightVal != null ? weightVal + " kg" : "Add weight"}
               </div>
-              <div style={{fontSize:10.5,color:C.inkMuted,marginTop:1}}>
+              <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
                 {lastBW ? "Logged " + fmtDate(lastBW.date)
                   : weightFromProfile ? "From profile · tap to update"
                   : "Tap to log your weight"}
@@ -7060,7 +7192,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                 ))}
               </svg>
               <div style={{display:"flex",justifyContent:"space-between",
-                fontSize:9,color:C.inkMuted,marginTop:4}}>
+                fontSize:11,color:C.inkMuted,marginTop:4}}>
                 <span>{fmtDate(sw[0].date)}</span>
                 <span style={{color:C.inkSoft}}>{mn} - {mx} kg</span>
                 <span>{fmtDate(sw[sw.length - 1].date)}</span>
@@ -7075,9 +7207,16 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         <Card style={{padding:"13px 15px",marginBottom:8}}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",
             marginBottom:10}}>
-            <span style={{fontSize:12,color:C.inkSoft}}>Body mass index</span>
+            <span onClick={() => { haptic(8); setWhy("bmi"); }}
+              style={{fontSize:12,color:C.inkSoft,cursor:"pointer",display:"flex",
+                alignItems:"center",gap:5}}>
+              <span style={{width:5,height:5,borderRadius:3,background:ACT.hiit.col,
+                display:"inline-block"}} />
+              Body mass index
+              <span style={{color:C.sageLight}}>{"\u24D8"}</span>
+            </span>
             <span style={{display:"flex",alignItems:"baseline",gap:8}}>
-              <span style={{fontSize:18,fontWeight:700,color:bmiI.col}}>{bmi.toFixed(1)}</span>
+              <span style={{fontSize:17,fontWeight:700,color:bmiI.col}}>{bmi.toFixed(1)}</span>
               <span style={{fontSize:11,fontWeight:700,color:bmiI.col,
                 background:bmiI.col + "1A",borderRadius:6,padding:"2px 7px"}}>
                 {bmiI.label}
@@ -7092,9 +7231,9 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               boxShadow:"0 1px 3px rgba(0,0,0,0.2)"}} />
           </div>
           <div style={{display:"flex",justifyContent:"space-between",marginTop:6}}>
-            <span style={{fontSize:8.5,color:C.inkMuted}}>Under</span>
-            <span style={{fontSize:8.5,color:C.inkMuted}}>Healthy</span>
-            <span style={{fontSize:8.5,color:C.inkMuted}}>Over</span>
+            <span style={{fontSize:11,color:C.inkMuted}}>Under</span>
+            <span style={{fontSize:11,color:C.inkMuted}}>Healthy</span>
+            <span style={{fontSize:11,color:C.inkMuted}}>Over</span>
           </div>
         </Card>
       )}
@@ -7105,19 +7244,25 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           <div style={{display:"flex",gap:10}}>
             <div style={{flex:1,textAlign:"center",padding:"6px 4px",
               background:C.sageFog,borderRadius:10}}>
-              <div style={{fontSize:19,fontWeight:700,color:C.sageDeep}}>{energy.bmr.toLocaleString()}</div>
-              <div style={{fontSize:10,color:C.inkSoft,marginTop:1}}>Resting burn</div>
-              <div style={{fontSize:8.5,color:C.inkMuted}}>kcal/day at rest</div>
+              <div style={{fontSize:20,fontWeight:700,color:C.sageDeep}}>{energy.bmr.toLocaleString()}</div>
+              <div style={{fontSize:11,color:C.inkSoft,marginTop:1}}>Resting burn</div>
+              <div style={{fontSize:11,color:C.inkMuted}}>kcal/day at rest</div>
             </div>
             <div style={{flex:1,textAlign:"center",padding:"6px 4px",
               background:C.sageFog,borderRadius:10}}>
-              <div style={{fontSize:19,fontWeight:700,color:C.sageDeep}}>{energy.tdee.toLocaleString()}</div>
-              <div style={{fontSize:10,color:C.inkSoft,marginTop:1}}>Daily needs</div>
-              <div style={{fontSize:8.5,color:C.inkMuted}}>kcal/day incl. activity</div>
+              <div style={{fontSize:20,fontWeight:700,color:C.sageDeep}}>{energy.tdee.toLocaleString()}</div>
+              <div onClick={() => { haptic(8); setWhy("tdee"); }}
+                style={{fontSize:11,color:C.inkSoft,marginTop:1,cursor:"pointer",
+                  display:"flex",alignItems:"center",gap:5}}>
+                <span style={{width:5,height:5,borderRadius:3,background:ACT.hiit.col,
+                  display:"inline-block"}} />
+                Daily needs <span style={{color:C.sageLight}}>{"\u24D8"}</span>
+              </div>
+              <div style={{fontSize:11,color:C.inkMuted}}>kcal/day incl. activity</div>
             </div>
           </div>
           {energy.estimatedSex && (
-            <div style={{fontSize:10,color:C.inkMuted,marginTop:9,lineHeight:1.5}}>
+            <div style={{fontSize:11,color:C.inkMuted,marginTop:9,lineHeight:1.5}}>
               Set your sex in Settings for a more accurate resting-calorie estimate.
             </div>
           )}
@@ -7125,7 +7270,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       )}
       {!bmi && !energy && (
         <Card style={{padding:"14px 16px",marginBottom:8}}>
-          <div style={{fontSize:11.5,color:C.inkMuted,lineHeight:1.5}}>
+          <div style={{fontSize:12,color:C.inkMuted,lineHeight:1.5}}>
             Add your height{!weightVal ? " and weight" : ""} in Settings to see BMI and
             resting-calorie estimates here.
           </div>
@@ -7138,9 +7283,11 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         <StatCard label="VO2 max"
           value={vo2Measured ? vo2Measured.v : (vo2Est || "-")}
           icon="hr" col={C.sky}
-          sub={vo2Measured ? "Apple Health" : (vo2Est ? "estimated" : "no data")} />
+          sub={vo2Measured ? "Apple Health" : (vo2Est ? "estimated" : "no data")}
+          why={vo2Measured ? "vo2" : "vo2est"} />
         <StatCard label="Resting HR" value={restingHR ? restingHR.v : "-"}
-          icon="hr" col={C.heartRed} sub={restingHR ? "bpm" : "no data"} />
+          icon="hr" col={C.heartRed} sub={restingHR ? "bpm" : "no data"}
+          why={restingHR ? "restingHR" : null} />
         <StatCard label="Run HR" value={avgRunHR || "-"} icon="hr" col={C.terracotta}
           sub={avgRunHR ? "avg, runs" : "no runs"} />
       </div>
@@ -7153,7 +7300,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           ? rhrSeries.filter(x => x.date >= rangeFrom) : rhrSeries}
           label="Resting heart rate" col={C.heartRed} decimals={0} lowerBetter />
       )}
-      <div style={{fontSize:9.5,color:C.inkMuted,lineHeight:1.5,margin:"6px 2px 14px"}}>
+      <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,margin:"6px 2px 14px"}}>
         {vo2Measured
           ? "VO2 max and resting heart rate as measured by your watch, imported from Apple Health."
           : "Import a Health export to show the VO2 max your watch measured — the figure above is estimated from run times and will read high."}
@@ -7170,23 +7317,23 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           style={{flex:1,padding:"13px 8px",textAlign:"center",cursor:"pointer",
             border:"1px solid " + C.sagePale}}>
           <Ic n="chart" sz={15} col={C.sage} />
-          <div style={{fontFamily:FONT.display,fontSize:22,color:C.ink,marginTop:5,lineHeight:1}}>
+          <div style={{fontFamily:FONT.display,fontSize:24,color:C.ink,marginTop:5,lineHeight:1}}>
             {rSessions.length}
           </div>
-          <div style={{fontSize:9,color:C.inkMuted,textTransform:"uppercase",
+          <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
             letterSpacing:"0.08em",marginTop:2}}>Sessions</div>
-          <div style={{fontSize:8,color:C.sageLight,marginTop:1}}>{"tap \u203A"}</div>
+          <div style={{fontSize:11,color:C.sageLight,marginTop:1}}>{"tap \u203A"}</div>
         </Card>
         <Card onClick={() => setListSheet({title:"This Week (" + weekSessions.length + ")", sessions:weekSessions})}
           style={{flex:1,padding:"13px 8px",textAlign:"center",cursor:"pointer",
             border:"1px solid " + C.sagePale}}>
           <Ic n="trophy" sz={15} col={C.sage} />
-          <div style={{fontFamily:FONT.display,fontSize:22,color:C.ink,marginTop:5,lineHeight:1}}>
+          <div style={{fontFamily:FONT.display,fontSize:24,color:C.ink,marginTop:5,lineHeight:1}}>
             {weekSessions.length}
           </div>
-          <div style={{fontSize:9,color:C.inkMuted,textTransform:"uppercase",
+          <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
             letterSpacing:"0.08em",marginTop:2}}>This week</div>
-          <div style={{fontSize:8,color:C.sageLight,marginTop:1}}>{"tap \u203A"}</div>
+          <div style={{fontSize:11,color:C.sageLight,marginTop:1}}>{"tap \u203A"}</div>
         </Card>
         <StatCard label="Mobility" value={mobilityN} icon="body" col={ACT.core.col} />
       </div>
@@ -7247,7 +7394,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         const least = [...MUSCLE_ORDER].sort((a, b) => muscleBalance[a] - muscleBalance[b])[0];
         return (
           <Card style={{padding:"14px 16px",marginBottom:8}}>
-            <div style={{fontSize:10,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
+            <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
               letterSpacing:"0.09em",marginBottom:12}}>Muscle focus · {range.days ? "last " + range.label.toLowerCase() : "all time"}</div>
             {MUSCLE_ORDER.map(m => (
               <div key={m} style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}>
@@ -7257,7 +7404,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                     width:(muscleBalance[m] / max * 100) + "%",
                     background:MUSCLE_COL[m],transition:"width 0.5s"}} />
                 </div>
-                <span style={{fontSize:10.5,color:C.inkMuted,width:42,textAlign:"right",flexShrink:0}}>
+                <span style={{fontSize:11,color:C.inkMuted,width:42,textAlign:"right",flexShrink:0}}>
                   {muscleBalance[m]} set{muscleBalance[m] === 1 ? "" : "s"}
                 </span>
               </div>
@@ -7269,7 +7416,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                 A session that hits it would even things out.
               </div>
             )}
-            <div style={{fontSize:9.5,color:C.inkMuted,marginTop:8,lineHeight:1.4}}>
+            <div style={{fontSize:11,color:C.inkMuted,marginTop:8,lineHeight:1.4}}>
               Estimated from each workout's exercises — a rough guide, not a precise count.
             </div>
           </Card>
@@ -7286,9 +7433,9 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         return (
           <Card style={{padding:"14px 16px",marginBottom:8}}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:4}}>
-              <span style={{fontSize:10,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
+              <span style={{fontSize:11,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
                 letterSpacing:"0.09em"}}>Weekly volume</span>
-              <span style={{fontSize:10,color:C.inkMuted}}>kg lifted / week</span>
+              <span style={{fontSize:11,color:C.inkMuted}}>kg lifted / week</span>
             </div>
             <div style={{display:"flex",alignItems:"baseline",gap:8,marginBottom:12}}>
               <span style={{fontFamily:FONT.display,fontSize:24,color:C.ink}}>{fmtVol(latest)}</span>
@@ -7310,11 +7457,11 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                 </div>
               ))}
             </div>
-            <div style={{display:"flex",justifyContent:"space-between",fontSize:9,color:C.inkMuted,marginTop:5}}>
+            <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:C.inkMuted,marginTop:5}}>
               <span>{fmtDate(volumeWeeks[0].week)}</span>
               <span>this week</span>
             </div>
-            <div style={{fontSize:9.5,color:C.inkMuted,marginTop:7,lineHeight:1.4}}>
+            <div style={{fontSize:11,color:C.inkMuted,marginTop:7,lineHeight:1.4}}>
               Sets × reps × weight. Bodyweight moves aren't counted.
             </div>
           </Card>
@@ -7339,17 +7486,17 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           <Card style={{padding:"14px 16px",marginBottom:8}}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",
               gap:10,marginBottom:10}}>
-              <span style={{fontSize:10,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
+              <span style={{fontSize:11,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
                 letterSpacing:"0.09em"}}>Exercise progress</span>
               <select value={exSel} onChange={e => setExPick(e.target.value)}
-                style={{maxWidth:160,fontSize:11.5,fontFamily:FONT.ui,color:C.ink,
+                style={{maxWidth:160,fontSize:12,fontFamily:FONT.ui,color:C.ink,
                   background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:8,
                   padding:"5px 8px",outline:"none"}}>
                 {exerciseNames.map(n => <option key={n} value={n}>{n}</option>)}
               </select>
             </div>
             <div style={{display:"flex",alignItems:"baseline",gap:8,marginBottom:8}}>
-              <span style={{fontFamily:FONT.display,fontSize:22,color:C.ink}}>{last}<span style={{fontSize:12,color:C.inkMuted}}> kg</span></span>
+              <span style={{fontFamily:FONT.display,fontSize:24,color:C.ink}}>{last}<span style={{fontSize:12,color:C.inkMuted}}> kg</span></span>
               {chg !== 0 && (
                 <span style={{fontSize:11,fontWeight:600,color:chg > 0 ? C.sageDark : C.terracotta}}>
                   {chg > 0 ? "▲ +" : "▼ "}{chg} kg since start
@@ -7365,7 +7512,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                   fill={i === xy.length - 1 ? C.sageDark : C.sage} />
               ))}
             </svg>
-            <div style={{display:"flex",justifyContent:"space-between",fontSize:9,color:C.inkMuted,marginTop:4}}>
+            <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:C.inkMuted,marginTop:4}}>
               <span>{fmtDate(series[0].date)}</span>
               <span>{series.length} logged</span>
               <span>{fmtDate(series[series.length - 1].date)}</span>
@@ -7383,17 +7530,17 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       <div style={{display:"flex",gap:8,marginBottom:8}}>
         {pbs.filter(b => b.tile).map(b => (
           <Card key={b.id} style={{flex:1,padding:"13px 6px",textAlign:"center"}}>
-            <div style={{fontSize:9.5,color:C.inkMuted,textTransform:"uppercase",
+            <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
               letterSpacing:"0.08em"}}>{b.label}</div>
-            <div style={{fontFamily:FONT.display,fontSize:19,color:b.inRange ? C.sky : C.inkMuted,
+            <div style={{fontFamily:FONT.display,fontSize:20,color:b.inRange ? C.sky : C.inkMuted,
               marginTop:5,lineHeight:1}}>
               {b.inRange ? fmtClock(b.inRange.mins) : "-"}
             </div>
-            <div style={{fontSize:9,color:C.inkMuted,marginTop:4}}>
+            <div style={{fontSize:11,color:C.inkMuted,marginTop:4}}>
               {b.inRange ? fmtPace(b.inRange.pace) + "/km" : "none in range"}
             </div>
             {b.allTime && (!b.inRange || b.allTime.mins < b.inRange.mins - 0.01) && (
-              <div style={{fontSize:8.5,color:C.sageLight,marginTop:3}}>
+              <div style={{fontSize:11,color:C.sageLight,marginTop:3}}>
                 PB {fmtClock(b.allTime.mins)}
               </div>
             )}
@@ -7413,15 +7560,15 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         </div>
         <div style={{flex:1}}>
           <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Personal records</div>
-          <div style={{fontSize:10.5,color:C.inkMuted,marginTop:1}}>Best ever at every distance</div>
+          <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>Best ever at every distance</div>
         </div>
-        <div style={{color:C.sageLight,fontSize:19}}>{"\u203A"}</div>
+        <div style={{color:C.sageLight,fontSize:20}}>{"\u203A"}</div>
       </button>
 
       <div style={{display:"flex",gap:8,marginBottom:8}}>
         <StatCard label="Runs / wk" value={runsPerWk || "-"} icon="chart" col={C.sage}
           sub={range.days ? "in range" : "all time"} />
-        <StatCard label="Fastest" value={bestPace || "-"} icon="run" col={C.sky}
+        <StatCard label="Fastest" value={bestPace || "-"} icon="run" col={C.sky} why="bestPace"
           sub={bestPace ? "/km, 3km+" : "no runs"} />
         <StatCard label="Longest" value={longestRun ? longestRun.toFixed(1) : "-"}
           icon="run" col={C.sky} sub={longestRun ? "km" : null} />
@@ -7455,16 +7602,17 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           label={"Avg pace /km \u00b7 " + (range.days ? range.label.toLowerCase() : "all time")}
           note={runs.length + " runs of 3km+" + (d == null ? "" : " \u00b7 newer half vs older")}
           col={C.sageDark} decimals={2} lowerBetter
-          value={avg} deltaValue={d == null ? 0 : d} fmt={fmtPace} />;
+          value={avg} deltaValue={d == null ? 0 : d} fmt={fmtPace}
+          onWhy={() => { haptic(8); setWhy("pace"); }} />;
       })()}
 
       <SecHead icon="run" label="Activity" />
       <Card style={{padding:"14px 16px",marginBottom:8}}>
-        <div style={{fontSize:10,fontWeight:600,color:C.inkSoft,
+        <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,
           textTransform:"uppercase",letterSpacing:"0.09em",marginBottom:4}}>
           Last 7 Days
         </div>
-        <div style={{fontSize:10,color:C.inkMuted,marginBottom:10,lineHeight:1.4}}>
+        <div style={{fontSize:11,color:C.inkMuted,marginBottom:10,lineHeight:1.4}}>
           Each bar is a day; icons show what you did.
         </div>
         <div style={{display:"flex",gap:6,alignItems:"flex-end"}}>
@@ -7480,7 +7628,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                   ? d.kinds.map((k, ki) => <ActIcon key={ki} kind={k} sz={14} />)
                   : <div style={{width:5,height:5,borderRadius:"50%",background:C.mist}} />}
               </div>
-              <div style={{fontSize:9,color:C.inkMuted,fontWeight:600}}>{d.label}</div>
+              <div style={{fontSize:11,color:C.inkMuted,fontWeight:600}}>{d.label}</div>
             </div>
           ))}
         </div>
@@ -7507,7 +7655,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
          The records sheet below still has every all-time ride in it. */}
       {rCycles.length === 0 && (
         <Card style={{padding:"16px 18px",marginBottom:8,marginTop:4}}>
-          <div style={{fontSize:12.5,color:C.inkMid,lineHeight:1.55}}>
+          <div style={{fontSize:13,color:C.inkMid,lineHeight:1.55}}>
             {cyclesAll.length
               ? "No rides in the last " + (range.label || "").toLowerCase() + ". Your "
                 + cyclesAll.length + " logged rides sit further back \u2014 widen the range "
@@ -7522,17 +7670,17 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       <div style={{display:"flex",gap:8,marginBottom:8}}>
         {cyclePbs.filter(b => b.tile).map(b => (
           <Card key={b.id} style={{flex:1,padding:"13px 6px",textAlign:"center"}}>
-            <div style={{fontSize:9.5,color:C.inkMuted,textTransform:"uppercase",
+            <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
               letterSpacing:"0.08em"}}>{b.label}</div>
-            <div style={{fontFamily:FONT.display,fontSize:19,
+            <div style={{fontFamily:FONT.display,fontSize:20,
               color:b.inRange ? ACT.cycle.col : C.inkMuted,marginTop:5,lineHeight:1}}>
               {b.inRange ? fmtClock(b.inRange.mins) : "-"}
             </div>
-            <div style={{fontSize:9,color:C.inkMuted,marginTop:4}}>
+            <div style={{fontSize:11,color:C.inkMuted,marginTop:4}}>
               {b.inRange ? fmtSpeed(b.inRange.speed) + " km/h" : "none in range"}
             </div>
             {b.allTime && (!b.inRange || b.allTime.mins < b.inRange.mins - 0.01) && (
-              <div style={{fontSize:8.5,color:C.sageLight,marginTop:3}}>
+              <div style={{fontSize:11,color:C.sageLight,marginTop:3}}>
                 PB {fmtClock(b.allTime.mins)}
               </div>
             )}
@@ -7552,16 +7700,16 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         </div>
         <div style={{flex:1}}>
           <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Cycling records</div>
-          <div style={{fontSize:10.5,color:C.inkMuted,marginTop:1}}>Longest, fastest and totals</div>
+          <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>Longest, fastest and totals</div>
         </div>
-        <div style={{color:C.sageLight,fontSize:19}}>{"\u203A"}</div>
+        <div style={{color:C.sageLight,fontSize:20}}>{"\u203A"}</div>
       </button>
 
       {rCycles.length > 0 && (<>
       <div style={{display:"flex",gap:8,marginBottom:8}}>
         <StatCard label="Rides / wk" value={ridesPerWk || "-"} icon="chart" col={C.sage}
           sub={range.days ? "in range" : "all time"} />
-        <StatCard label="Fastest" value={bestSpeedObj ? fmtSpeed(bestSpeedObj.speed) : "-"}
+        <StatCard label="Fastest" value={bestSpeedObj ? fmtSpeed(bestSpeedObj.speed) : "-"} why="speed"
           icon="cycle" col={ACT.cycle.col}
           sub={bestSpeedObj ? "km/h, " + MIN_RIDE_KM + "km+" : "no rides"} />
         <StatCard label="Longest" value={longestRide ? longestRide.toFixed(1) : "-"}
@@ -7589,7 +7737,8 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           label={"Avg speed km/h \u00b7 " + (range.days ? range.label.toLowerCase() : "all time")}
           note={rides.length + " rides of 2km+" + (d == null ? "" : " \u00b7 newer half vs older")}
           col={ACT.cycle.col} decimals={1}
-          value={spOf(rides)} deltaValue={d == null ? 0 : d} fmt={fmtSpeed} />;
+          value={spOf(rides)} deltaValue={d == null ? 0 : d} fmt={fmtSpeed}
+          onWhy={() => { haptic(8); setWhy("speed"); }} />;
       })()}
 
       <SecHead icon="cycle" label="Activity" />
@@ -7614,8 +7763,8 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                 border:"1px solid " + C.sagePale}}>
                 <div style={{display:"flex",justifyContent:"space-between",
                   alignItems:"baseline",marginBottom:14}}>
-                  <span style={{fontFamily:FONT.display,fontSize:19,color:C.ink}}>{cur.year}</span>
-                  <span style={{fontSize:10,color:C.sage,fontWeight:700,
+                  <span style={{fontFamily:FONT.display,fontSize:20,color:C.ink}}>{cur.year}</span>
+                  <span style={{fontSize:11,color:C.sage,fontWeight:700,
                     textTransform:"uppercase",letterSpacing:"0.1em"}}>So far</span>
                 </div>
                 <div style={{display:"flex",justifyContent:"space-between",textAlign:"center"}}>
@@ -7626,10 +7775,10 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                     { v: cur.walkKm.toFixed(0), l: "Km walk" },
                   ].map(item => (
                     <div key={item.l} style={{flex:1}}>
-                      <div style={{fontFamily:FONT.display,fontSize:22,color:C.sageDark,lineHeight:1}}>
+                      <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark,lineHeight:1}}>
                         {item.v}
                       </div>
-                      <div style={{fontSize:8.5,color:C.inkMuted,textTransform:"uppercase",
+                      <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
                         letterSpacing:"0.06em",marginTop:4}}>{item.l}</div>
                     </div>
                   ))}
@@ -7646,7 +7795,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                     </div>
                     <div style={{display:"flex",flexWrap:"wrap",gap:"6px 13px",marginTop:9}}>
                       {cur.byKind.map(k => (
-                        <span key={k.key} style={{fontSize:10,color:C.inkMid,
+                        <span key={k.key} style={{fontSize:11,color:C.inkMid,
                           display:"flex",alignItems:"center",gap:4}}>
                           <span style={{width:7,height:7,borderRadius:"50%",background:k.col,
                             display:"inline-block"}} />
@@ -7662,7 +7811,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           {/* Prior-year comparison rows */}
           {reviewYears.length > 1 && (
             <Card style={{padding:"14px 16px",marginBottom:8}}>
-              <div style={{fontSize:10,fontWeight:600,color:C.inkSoft,
+              <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,
                 textTransform:"uppercase",letterSpacing:"0.09em",marginBottom:12}}>
                 Year on year
               </div>
@@ -7675,7 +7824,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                       <span style={{fontSize:12,fontWeight:700,color:C.ink}}>
                         {y.year}{y.year === curYear ? " (so far)" : ""}
                       </span>
-                      <span style={{fontSize:10,color:C.inkSoft}}>
+                      <span style={{fontSize:11,color:C.inkSoft}}>
                         {y.activeDays} active days · {y.workouts} workouts
                       </span>
                     </div>
@@ -7685,10 +7834,10 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                       <div style={{width:((y.walkKm)/maxKm*100)+"%",background:ACT.walk.col}} />
                     </div>
                     <div style={{display:"flex",gap:12,marginTop:4}}>
-                      <span style={{fontSize:9.5,color:C.sky}}>
+                      <span style={{fontSize:11,color:C.sky}}>
                         {"\u25CF"} {y.runKm.toFixed(0)} km run
                       </span>
-                      <span style={{fontSize:9.5,color:ACT.walk.col}}>
+                      <span style={{fontSize:11,color:ACT.walk.col}}>
                         {"\u25CF"} {y.walkKm.toFixed(0)} km walk
                       </span>
                     </div>
@@ -7705,7 +7854,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                         </div>
                         <div style={{display:"flex",flexWrap:"wrap",gap:"3px 10px",marginTop:4}}>
                           {y.byKind.map(k => (
-                            <span key={k.key} style={{fontSize:9,color:C.inkMuted}}>
+                            <span key={k.key} style={{fontSize:11,color:C.inkMuted}}>
                               {k.label} <strong style={{color:C.inkMid}}>{k.n}</strong>
                             </span>
                           ))}
@@ -7724,7 +7873,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
 
       {sessions.length === 0 && (
         <div style={{textAlign:"center",paddingTop:48}}>
-          <div style={{fontSize:42,marginBottom:10}}>{"\ud83c\udf31"}</div>
+          <div style={{fontSize:40,marginBottom:10}}>{"\ud83c\udf31"}</div>
           <div style={{fontFamily:FONT.display,fontSize:20,color:C.ink,marginBottom:6}}>
             Nothing yet
           </div>
@@ -7922,13 +8071,15 @@ function archiveGaps(archive) {
 function kindToSession(kind, { date, distance, durationMin, calories, avgHR }, idx) {
   const isRunLike = kind === "run" || kind === "walk";
   const isCycle   = kind === "cycle";
+  const isSwim    = kind === "swim";                      // #v4.8.0
   // Cycles must carry type:"run" with "cycle" in the label — that's how actCfg
   // (and the calendar) tell a ride from a gym session. Without it they'd all
   // land as Strength.
-  const distanced = isRunLike || isCycle;
+  const distanced = isRunLike || isCycle || isSwim;
   const nice = kind.charAt(0).toUpperCase() + kind.slice(1);
   const label = distanced && distance
-    ? (+distance).toFixed(2) + "km " + (kind === "walk" ? "walk" : kind === "cycle" ? "cycle" : "run")
+    ? (+distance).toFixed(2) + "km " + (kind === "walk" ? "walk" : kind === "cycle" ? "cycle"
+                                        : kind === "swim" ? "swim" : "run")
     : nice + " workout";
   // duration: store mm:ss-ish string when we have minutes
   let duration = null;
@@ -8460,13 +8611,13 @@ function parseHealthFile(text, filename) {
 ============================================================ */
 const settingsInput = {
   width:"100%", background:C.surfaceAlt, border:"1.5px solid " + C.line,
-  borderRadius:11, padding:"10px 12px", fontSize:14, color:C.ink, outline:"none",
+  borderRadius:11, padding:"10px 12px", fontSize:15, color:C.ink, outline:"none",
   fontFamily:FONT.ui, boxSizing:"border-box",
 };
 function SettingsRow({ label, children }) {
   return (
     <div style={{marginBottom:14}}>
-      <div style={{fontSize:10,color:C.inkMuted,textTransform:"uppercase",
+      <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
         letterSpacing:"0.08em",marginBottom:5,fontWeight:600}}>{label}</div>
       {children}
     </div>
@@ -8742,19 +8893,19 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
         <div style={{display:"flex",gap:8,marginBottom:8}}>
           <button onClick={downloadBackup}
             style={{flex:1,padding:"12px 0",border:"none",cursor:"pointer",borderRadius:11,
-              fontFamily:FONT.ui,fontSize:12.5,fontWeight:600,background:C.sageDark,
+              fontFamily:FONT.ui,fontSize:13,fontWeight:600,background:C.sageDark,
               color:C.white,boxShadow:"0 1px 4px " + C.shadow}}>
             {"\u2193"} Download backup
           </button>
           <button onClick={() => { setRestoreState(null); restoreRef.current && restoreRef.current.click(); }}
             style={{flex:1,padding:"12px 0",cursor:"pointer",borderRadius:11,
-              fontFamily:FONT.ui,fontSize:12.5,fontWeight:600,background:C.surfaceAlt,
+              fontFamily:FONT.ui,fontSize:13,fontWeight:600,background:C.surfaceAlt,
               color:C.ink,border:"1.5px solid " + C.line}}>
             {"\u2191"} Restore from file
           </button>
         </div>
         {restoreState && restoreState.error && (
-          <div style={{fontSize:11.5,color:C.terracotta,background:C.surfaceAlt,
+          <div style={{fontSize:12,color:C.terracotta,background:C.surfaceAlt,
             border:"1px solid " + C.line,borderRadius:10,padding:"9px 11px",marginBottom:8,lineHeight:1.5}}>
             {restoreState.error}
           </div>
@@ -8762,7 +8913,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
         {restoreState && restoreState.confirm && (
           <div style={{background:C.surfaceAlt,border:"1.5px solid " + C.terracotta,
             borderRadius:11,padding:"11px 12px",marginBottom:8}}>
-            <div style={{fontSize:11.5,color:C.inkMid,lineHeight:1.55,marginBottom:9}}>
+            <div style={{fontSize:12,color:C.inkMid,lineHeight:1.55,marginBottom:9}}>
               This will <strong>replace</strong> the data on this device with the backup
               ({restoreState.count} item{restoreState.count === 1 ? "" : "s"}) and reload the app.
               Current data here will be overwritten.
@@ -8797,14 +8948,14 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           onFocus={e => e.target.select()}
           style={{width:"100%",minHeight:170,background:C.surfaceAlt,
             border:"1.5px solid " + C.line,borderRadius:12,padding:"10px 12px",
-            fontSize:10,fontFamily:"monospace",color:C.inkMid,
+            fontSize:11,fontFamily:"monospace",color:C.inkMid,
             boxSizing:"border-box",lineHeight:1.5,resize:"none",outline:"none"}} />
-        <div style={{fontSize:10,color:C.inkMuted,marginTop:8}}>
+        <div style={{fontSize:11,color:C.inkMuted,marginTop:8}}>
           Tap inside the box to select all, then copy.
         </div>
       </Sheet>
 
-      <div style={{fontFamily:FONT.display,fontSize:30,color:C.ink,marginBottom:4}}>
+      <div style={{fontFamily:FONT.display,fontSize:28,color:C.ink,marginBottom:4}}>
         Settings
       </div>
       <div style={{fontSize:11,color:C.inkMuted,marginBottom:22}}>
@@ -8848,7 +8999,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
             </button>
           ))}
         </div>
-        <div style={{fontSize:10,color:C.inkMuted,marginTop:6,lineHeight:1.4}}>
+        <div style={{fontSize:11,color:C.inkMuted,marginTop:6,lineHeight:1.4}}>
           Optional — used only to improve the resting-calorie estimate below.
         </div>
       </SettingsRow>
@@ -8943,7 +9094,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
                   color:C.inkMid,lineHeight:1,display:"flex",alignItems:"center",justifyContent:"center"}}>
                 {"\u2212"}
               </button>
-              <span style={{fontFamily:FONT.display,fontSize:22,color:C.ink,minWidth:28,textAlign:"center"}}>{v}</span>
+              <span style={{fontFamily:FONT.display,fontSize:24,color:C.ink,minWidth:28,textAlign:"center"}}>{v}</span>
               <button onClick={() => { haptic(6); setGoal(v + 1); }} aria-label={"Increase " + lbl}
                 style={{width:38,height:38,borderRadius:11,border:"1.5px solid " + C.line,
                   background:C.surfaceAlt,cursor:"pointer",fontSize:20,fontWeight:600,
@@ -8971,7 +9122,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
             </button>
           ))}
         </div>
-        <div style={{fontSize:10.5,color:C.inkMuted,marginTop:7,lineHeight:1.5}}>
+        <div style={{fontSize:11,color:C.inkMuted,marginTop:7,lineHeight:1.5}}>
           Auto follows your phone's appearance setting and switches automatically at sunset if your phone is set to do so.
         </div>
       </SettingsRow>
@@ -8988,13 +9139,13 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
                   padding:"12px 0 10px",fontFamily:FONT.ui}}>
                 <span style={{width:30,height:30,borderRadius:"50%",background:s.swatch,
                   boxShadow:active ? "0 0 0 3px " + C.surface + ", 0 0 0 4.5px " + s.swatch : "none"}} />
-                <span style={{fontSize:11.5,fontWeight:600,
+                <span style={{fontSize:12,fontWeight:600,
                   color:active ? C.sageDark : C.inkSoft}}>{s.label}</span>
               </button>
             );
           })}
         </div>
-        <div style={{fontSize:10.5,color:C.inkMuted,marginTop:7,lineHeight:1.5}}>
+        <div style={{fontSize:11,color:C.inkMuted,marginTop:7,lineHeight:1.5}}>
           Sets the app's accent colour. Each works in both light and dark.
         </div>
       </SettingsRow>
@@ -9010,7 +9161,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           <Ic n="share" sz={16} col={C.sageDark} />
         </div>
         <div style={{flex:1}}>
-          <div style={{fontSize:13.5,fontWeight:600,color:C.ink}}>Share Cadence</div>
+          <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Share Cadence</div>
           <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
             {shared ? "Link copied to clipboard" : "Send a friend a link to start using the app"}
           </div>
@@ -9030,7 +9181,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           <Ic n="note" sz={16} col={C.sageDark} />
         </div>
         <div style={{flex:1}}>
-          <div style={{fontSize:13.5,fontWeight:600,color:C.ink}}>Back up &amp; restore</div>
+          <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Back up &amp; restore</div>
           <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
             Save everything to a file, restore it, or copy to Claude
           </div>
@@ -9047,7 +9198,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           <Ic n="mail" sz={16} col={C.sageDark} />
         </div>
         <div style={{flex:1}}>
-          <div style={{fontSize:13.5,fontWeight:600,color:C.ink}}>Email my stats</div>
+          <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Email my stats</div>
           <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
             {profile.email ? "Send a CSV to " + profile.email : "Export all sessions as a CSV file"}
           </div>
@@ -9068,7 +9219,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           <Ic n="heart" sz={16} col={C.sageDark} />
         </div>
         <div style={{flex:1}}>
-          <div style={{fontSize:13.5,fontWeight:600,color:C.ink}}>Import from Apple Health</div>
+          <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Import from Apple Health</div>
           <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
             Pick export.xml from a Health export — or a CSV
           </div>
@@ -9104,7 +9255,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
               <Ic n="hr" sz={16} col={C.sageDark} />
             </div>
             <div style={{flex:1}}>
-              <div style={{fontSize:13.5,fontWeight:600,color:C.ink}}>
+              <div style={{fontSize:13,fontWeight:600,color:C.ink}}>
                 {seeded ? "This version reads more" : "Measurements not imported yet"}
               </div>
               <div style={{fontSize:11,color:C.inkMid,marginTop:2,lineHeight:1.45}}>
@@ -9130,7 +9281,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           <Ic n="check" sz={16} col={C.sageDark} />
         </div>
         <div style={{flex:1}}>
-          <div style={{fontSize:13.5,fontWeight:600,color:C.ink}}>Find duplicate sessions</div>
+          <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Find duplicate sessions</div>
           <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
             {dupeMsg != null
               ? (dupeMsg === 0 ? "Nothing removed" : dupeMsg + " session" + (dupeMsg === 1 ? "" : "s") + " removed")
@@ -9152,14 +9303,14 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
         ) : dupeScan ? (
           <div>
             {dupeScan.exact > 0 && (
-              <div style={{fontSize:12.5,color:C.inkMid,lineHeight:1.6,marginBottom:12}}>
+              <div style={{fontSize:13,color:C.inkMid,lineHeight:1.6,marginBottom:12}}>
                 <strong>{dupeScan.exact}</strong> exact {dupeScan.exact === 1 ? "copy" : "copies"} —
                 the same imported workout stored twice. Safe to remove.
               </div>
             )}
             {dupeScan.cross > 0 && (
               <div style={{background:C.surfaceAlt,borderRadius:12,padding:"12px 14px",
-                fontSize:12.5,color:C.inkMid,lineHeight:1.6,marginBottom:14}}>
+                fontSize:13,color:C.inkMid,lineHeight:1.6,marginBottom:14}}>
                 <strong>{dupeScan.cross}</strong> {dupeScan.cross === 1 ? "session" : "sessions"} you
                 logged yourself (or imported earlier) that match an Apple Health activity on the same
                 day — the same run recorded twice by different routes. Removing these keeps the Apple
@@ -9168,7 +9319,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
             )}
             <button onClick={() => { const n = onApplyDupes(dupeScan.cross > 0); setDupeMsg(n); setDupeScan(null); }}
               style={{width:"100%",padding:"14px 0",border:"none",borderRadius:14,background:C.sage,
-                color:C.white,fontFamily:FONT.ui,fontSize:14.5,fontWeight:700,cursor:"pointer",
+                color:C.white,fontFamily:FONT.ui,fontSize:15,fontWeight:700,cursor:"pointer",
                 marginBottom:9}}>
               Remove {dupeScan.total} duplicate{dupeScan.total === 1 ? "" : "s"}
             </button>
@@ -9180,7 +9331,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
                 Only the {dupeScan.exact} exact {dupeScan.exact === 1 ? "copy" : "copies"}
               </button>
             )}
-            <div style={{fontSize:10.5,color:C.inkMuted,lineHeight:1.5}}>
+            <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5}}>
               Back up first if you want a way back — Settings {"\u203A"} Back up &amp; restore.
             </div>
           </div>
@@ -9199,8 +9350,8 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
               <Ic n="trash" sz={17} col={C.terracotta} />
             </div>
             <div style={{flex:1}}>
-              <div style={{fontSize:13.5,fontWeight:600,color:C.terracotta}}>Reset all my data</div>
-              <div style={{fontSize:10.5,color:C.inkMuted,marginTop:1}}>
+              <div style={{fontSize:13,fontWeight:600,color:C.terracotta}}>Reset all my data</div>
+              <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
                 Erase everything logged on this device
               </div>
             </div>
@@ -9211,7 +9362,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
             <div style={{fontSize:13,fontWeight:700,color:C.terracotta,marginBottom:4}}>
               Erase everything?
             </div>
-            <div style={{fontSize:11.5,color:C.inkMid,lineHeight:1.5,marginBottom:12}}>
+            <div style={{fontSize:12,color:C.inkMid,lineHeight:1.5,marginBottom:12}}>
               This permanently deletes all your logged sessions, custom workouts, body-weight
               history and profile from this device. This can't be undone. Consider using
               <strong> Back up data</strong> first.
@@ -9251,7 +9402,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
         {importState && importState.error && (
           <div>
             <div style={{background:"#FFF5F2",border:"1px solid #F5C5B8",borderRadius:12,
-              padding:"12px 14px",fontSize:12.5,color:C.terracotta,lineHeight:1.5,marginBottom:14}}>
+              padding:"12px 14px",fontSize:13,color:C.terracotta,lineHeight:1.5,marginBottom:14}}>
               {importState.error}
             </div>
             <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.6}}>
@@ -9266,7 +9417,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
         {importState && importState.done && (
           <div className="pi" style={{textAlign:"center",padding:"28px 0"}}>
             <div style={{fontSize:48,marginBottom:10}}>{"✅"}</div>
-            <div style={{fontFamily:FONT.display,fontSize:22,color:C.sageDark}}>
+            <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark}}>
               {importState.count === 0 ? "Readings added"
                 : importState.mode === "replace" ? "History replaced" : "History added"}
             </div>
@@ -9279,7 +9430,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           <div>
             {/* Readings with no workouts (#v4.7.0): nothing to replace, so one
                button, and no date filter — a measurement's date is the point. */}
-            <div style={{fontSize:12.5,color:C.inkMid,lineHeight:1.6,marginBottom:14}}>
+            <div style={{fontSize:13,color:C.inkMid,lineHeight:1.6,marginBottom:14}}>
               No workouts in this file, but it carries{" "}
               <strong>{importState.result.measured} measured readings</strong> —
               VO2 max, resting heart rate and weigh-ins. Your logged sessions are
@@ -9291,7 +9442,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
         )}
         {importState && importState.result && !importState.result.readingsOnly && (
           <div>
-            <div style={{fontSize:12.5,color:C.inkMid,lineHeight:1.6,marginBottom:14}}>
+            <div style={{fontSize:13,color:C.inkMid,lineHeight:1.6,marginBottom:14}}>
               Found <strong>{importState.result.sessions.length} workouts</strong> in this file:
             </div>
             <div style={{background:C.sageFog,border:"1px solid " + C.sagePale,borderRadius:12,
@@ -9311,7 +9462,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
               <div style={{fontSize:12,fontWeight:600,color:C.ink,marginBottom:3}}>
                 Only import from a certain date?
               </div>
-              <div style={{fontSize:10.5,color:C.inkMuted,lineHeight:1.5,marginBottom:9}}>
+              <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginBottom:9}}>
                 Health exports can go back years. Pick a start date to skip everything older —
                 no need to edit the file.
               </div>
@@ -9358,13 +9509,13 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           <Ic n="star" sz={16} col={C.sageDark} />
         </div>
         <div style={{flex:1}}>
-          <div style={{fontSize:13.5,fontWeight:600,color:C.ink}}>Version</div>
+          <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Version</div>
           <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>Cadence for iPhone</div>
         </div>
-        <div style={{fontFamily:FONT.display,fontSize:16,color:C.sageDark}}>{APP_VERSION}</div>
+        <div style={{fontFamily:FONT.display,fontSize:17,color:C.sageDark}}>{APP_VERSION}</div>
       </div>
 
-      <div style={{textAlign:"center",fontSize:10,color:C.inkMuted,marginTop:28,lineHeight:1.6}}>
+      <div style={{textAlign:"center",fontSize:11,color:C.inkMuted,marginTop:28,lineHeight:1.6}}>
         Cadence {APP_VERSION} · your data stays on this device<br/>
         Use Back up before updating the app
       </div>
@@ -9402,7 +9553,7 @@ function NavBar({ tab, setTab, compact }) {
               transition:"background 0.2s"}}>
               <Ic n={item.icon} sz={compact ? 15 : 18} col={active ? C.sage : C.inkMuted} />
             </div>
-            <span style={{fontSize:8.5,fontWeight:active?700:500,
+            <span style={{fontSize:11,fontWeight:active?700:500,
               color:active ? C.sage : C.inkMuted,
               letterSpacing:"0.05em",textTransform:"uppercase"}}>
               {item.label}
@@ -9469,7 +9620,7 @@ function Onboarding({ onDone, scheme, setScheme }) {
           <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark,marginBottom:14}}>
             Welcome to Cadence
           </div>
-          <div style={{fontSize:13.5,color:C.inkMid,lineHeight:1.55,marginBottom:30}}>
+          <div style={{fontSize:13,color:C.inkMid,lineHeight:1.55,marginBottom:30}}>
             You're all set up. Would you like a quick tour to find your way around?
           </div>
           <button onClick={() => { haptic(12); onDone(buildPatch(), true); }}
@@ -9480,7 +9631,7 @@ function Onboarding({ onDone, scheme, setScheme }) {
           </button>
           <button onClick={() => { haptic(8); onDone(buildPatch(), false); }}
             style={{width:"100%",padding:"13px 0",cursor:"pointer",borderRadius:14,
-              fontFamily:FONT.ui,fontSize:13.5,fontWeight:600,background:"transparent",
+              fontFamily:FONT.ui,fontSize:13,fontWeight:600,background:"transparent",
               color:C.inkMid,border:"1.5px solid " + C.line}}>
             No thanks, I'll explore
           </button>
@@ -9496,7 +9647,7 @@ function Onboarding({ onDone, scheme, setScheme }) {
       <div style={{margin:"auto 0",paddingTop:44,paddingBottom:32,width:"100%",maxWidth:380,
         marginLeft:"auto",marginRight:"auto"}}>
         <div style={{fontFamily:FONT.display,fontSize:40,lineHeight:1.05,marginBottom:6}}>Cadence</div>
-        <div style={{fontSize:13.5,color:C.inkMid,lineHeight:1.55,marginBottom:26}}>
+        <div style={{fontSize:13,color:C.inkMid,lineHeight:1.55,marginBottom:26}}>
           Let's set things up. Only your first name is needed — the rest helps tailor your stats and you can change it anytime.
         </div>
 
@@ -9509,7 +9660,7 @@ function Onboarding({ onDone, scheme, setScheme }) {
           {[["metric","Metric (kg, cm)"],["imperial","Imperial (lb, ft)"]].map(([u, l]) => (
             <button key={u} onClick={() => { haptic(6); setUnits(u); }}
               style={{flex:1,padding:"11px 0",border:"none",cursor:"pointer",borderRadius:9,
-                fontFamily:FONT.ui,fontSize:12.5,fontWeight:600,
+                fontFamily:FONT.ui,fontSize:13,fontWeight:600,
                 background:units === u ? C.surface : "transparent",
                 color:units === u ? C.ink : C.inkMuted,
                 boxShadow:units === u ? "0 1px 4px " + C.shadow : "none"}}>{l}</button>
@@ -9560,25 +9711,25 @@ function Onboarding({ onDone, scheme, setScheme }) {
         </div>
 
         {lbl("Weekly goals")}
-        <div style={{fontSize:11.5,color:C.inkMuted,lineHeight:1.5,marginTop:-3,marginBottom:10}}>
+        <div style={{fontSize:12,color:C.inkMuted,lineHeight:1.5,marginTop:-3,marginBottom:10}}>
           How many of each you'd like to aim for each week. These set your Home rings — change them anytime.
         </div>
         <div style={{marginBottom:30}}>
           {[["strength","Strength"],["runs","Runs"],["walks","Walks"],["mobility","Mobility"]].map(([k, l]) => (
             <div key={k} style={{display:"flex",alignItems:"center",justifyContent:"space-between",
               padding:"9px 0",borderBottom:"1px solid " + C.lineSoft}}>
-              <span style={{fontSize:13.5,color:C.ink}}>{l}</span>
+              <span style={{fontSize:13,color:C.ink}}>{l}</span>
               <div style={{display:"flex",alignItems:"center",gap:11}}>
                 <button onClick={() => { haptic(6); setGoals(g => ({ ...g, [k]: Math.max(1, (g[k] || 1) - 1) })); }}
                   style={{width:34,height:34,borderRadius:10,border:"1.5px solid " + C.line,
-                    background:C.surfaceAlt,cursor:"pointer",fontSize:18,fontWeight:600,color:C.inkMid,
+                    background:C.surfaceAlt,cursor:"pointer",fontSize:17,fontWeight:600,color:C.inkMid,
                     lineHeight:1,display:"flex",alignItems:"center",justifyContent:"center"}}>{"\u2212"}</button>
-                <span style={{fontFamily:FONT.display,fontSize:19,color:C.ink,minWidth:22,textAlign:"center"}}>{goals[k]}</span>
+                <span style={{fontFamily:FONT.display,fontSize:20,color:C.ink,minWidth:22,textAlign:"center"}}>{goals[k]}</span>
                 <button onClick={() => { haptic(6); setGoals(g => ({ ...g, [k]: Math.min(14, (g[k] || 1) + 1) })); }}
                   style={{width:34,height:34,borderRadius:10,border:"1.5px solid " + C.line,
-                    background:C.surfaceAlt,cursor:"pointer",fontSize:18,fontWeight:600,color:C.inkMid,
+                    background:C.surfaceAlt,cursor:"pointer",fontSize:17,fontWeight:600,color:C.inkMid,
                     lineHeight:1,display:"flex",alignItems:"center",justifyContent:"center"}}>+</button>
-                <span style={{fontSize:10.5,color:C.inkMuted,width:26}}>/ wk</span>
+                <span style={{fontSize:11,color:C.inkMuted,width:26}}>/ wk</span>
               </div>
             </div>
           ))}
@@ -9629,24 +9780,24 @@ function Tutorial({ firstName, setTab, onClose }) {
           </div>
           <button onClick={onClose}
             style={{background:"none",border:"none",cursor:"pointer",color:C.inkMuted,
-              fontSize:12.5,fontWeight:600,fontFamily:FONT.ui}}>Skip</button>
+              fontSize:13,fontWeight:600,fontFamily:FONT.ui}}>Skip</button>
         </div>
-        <div style={{fontFamily:FONT.display,fontSize:23,color:C.ink,marginBottom:9}}>
+        <div style={{fontFamily:FONT.display,fontSize:24,color:C.ink,marginBottom:9}}>
           {i === 0 && firstName ? firstName + " \u2014 " : ""}{s.title}
         </div>
-        <div style={{fontSize:13.5,color:C.inkMid,lineHeight:1.6,marginBottom:22,minHeight:66}}>
+        <div style={{fontSize:13,color:C.inkMid,lineHeight:1.6,marginBottom:22,minHeight:66}}>
           {s.body}
         </div>
         <div style={{display:"flex",gap:10}}>
           {i > 0 && (
             <button onClick={() => setI(i - 1)}
               style={{flex:1,padding:"13px 0",cursor:"pointer",borderRadius:13,fontFamily:FONT.ui,
-                fontSize:14,fontWeight:600,background:C.surfaceAlt,color:C.inkMid,
+                fontSize:15,fontWeight:600,background:C.surfaceAlt,color:C.inkMid,
                 border:"1.5px solid " + C.line}}>Back</button>
           )}
           <button onClick={() => { haptic(8); last ? onClose() : setI(i + 1); }}
             style={{flex:2,padding:"13px 0",border:"none",cursor:"pointer",borderRadius:13,
-              fontFamily:FONT.ui,fontSize:14,fontWeight:700,background:C.sage,color:C.white,
+              fontFamily:FONT.ui,fontSize:15,fontWeight:700,background:C.sage,color:C.white,
               boxShadow:"0 2px 10px " + C.sage + "55"}}>
             {last ? "Start using Cadence" : "Next"}
           </button>
@@ -10006,7 +10157,7 @@ function App() {
             boxShadow:"0 6px 20px rgba(0,0,0,0.22)",cursor:"pointer",
             paddingTop:"calc(11px + env(safe-area-inset-top))"}}>
             <Ic n="heart" sz={15} col={C.white} />
-            <span style={{fontSize:12.5,fontWeight:600,lineHeight:1.3,flex:1}}>{healthToast.text}</span>
+            <span style={{fontSize:13,fontWeight:600,lineHeight:1.3,flex:1}}>{healthToast.text}</span>
           </div>
         </div>
       )}
@@ -10019,19 +10170,19 @@ function App() {
             justifyContent:"space-between",gap:10,
             boxShadow:"0 6px 20px rgba(0,0,0,0.22)",
             paddingTop:"calc(10px + env(safe-area-inset-top))"}}>
-            <span style={{fontSize:12.5,fontWeight:600,lineHeight:1.3}}>
+            <span style={{fontSize:13,fontWeight:600,lineHeight:1.3}}>
               New version available
             </span>
             <div style={{display:"flex",alignItems:"center",gap:6,flexShrink:0}}>
               <button onClick={() => location.reload()}
                 style={{background:C.white,color:C.sageDark,border:"none",borderRadius:9,
-                  padding:"7px 14px",fontSize:12.5,fontWeight:700,cursor:"pointer",
+                  padding:"7px 14px",fontSize:13,fontWeight:700,cursor:"pointer",
                   fontFamily:FONT.ui}}>
                 Refresh
               </button>
               <button onClick={() => setUpdateAvail(false)} aria-label="Dismiss"
                 style={{background:"transparent",border:"none",color:C.white,opacity:0.8,
-                  cursor:"pointer",fontSize:18,lineHeight:1,padding:"4px 6px"}}>
+                  cursor:"pointer",fontSize:17,lineHeight:1,padding:"4px 6px"}}>
                 {"\u00D7"}
               </button>
             </div>
@@ -10066,7 +10217,7 @@ function App() {
                 <div style={{fontFamily:FONT.display,fontSize:20,color:C.ink,lineHeight:1.1}}>
                   {incomingWk.label}
                 </div>
-                <div style={{fontSize:11.5,color:C.inkMuted,marginTop:3}}>
+                <div style={{fontSize:12,color:C.inkMuted,marginTop:3}}>
                   {incomingWk.sections.reduce((a, s) => a + s.exercises.length, 0)} exercises
                   {" \u00B7 "}{incomingWk.sections.length} section{incomingWk.sections.length === 1 ? "" : "s"}
                 </div>
@@ -10095,7 +10246,7 @@ function App() {
       </Sheet>
 
       <Sheet open={incomingErr} onClose={() => setIncomingErr(false)} title="Couldn't read that link">
-        <div style={{fontSize:12.5,color:C.inkMid,lineHeight:1.6,marginBottom:16}}>
+        <div style={{fontSize:13,color:C.inkMid,lineHeight:1.6,marginBottom:16}}>
           That share link looks incomplete or was damaged in transit. Ask the sender to share
           it again, or to send the raw workout code instead.
         </div>
@@ -10161,16 +10312,16 @@ function App() {
             boxShadow:"0 6px 22px " + C.shadow}}>
             <Ic n="share" sz={18} col={C.sage} />
             <div style={{flex:1,minWidth:0}}>
-              <div style={{fontSize:12.5,fontWeight:600,color:C.ink,lineHeight:1.25}}>
+              <div style={{fontSize:13,fontWeight:600,color:C.ink,lineHeight:1.25}}>
                 Add Cadence to your Home Screen
               </div>
-              <div style={{fontSize:10.5,color:C.inkMuted,marginTop:2,lineHeight:1.35}}>
+              <div style={{fontSize:11,color:C.inkMuted,marginTop:2,lineHeight:1.35}}>
                 Tap Share, then “Add to Home Screen” for the full-screen app.
               </div>
             </div>
             <button onClick={() => setA2hsDismissed(true)} aria-label="Dismiss"
               style={{background:"transparent",border:"none",color:C.inkMuted,
-                cursor:"pointer",fontSize:18,lineHeight:1,padding:"4px 6px",flexShrink:0}}>
+                cursor:"pointer",fontSize:17,lineHeight:1,padding:"4px 6px",flexShrink:0}}>
               {"\u00D7"}
             </button>
           </div>
