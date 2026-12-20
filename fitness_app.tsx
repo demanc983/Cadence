@@ -1021,7 +1021,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.3";
+const APP_VERSION = "v4.10.4";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -5262,15 +5262,17 @@ function WorkoutBuilderSheet({ open, onClose, onSaveWorkout, editWorkout, onDele
    It defaults to 0, meaning off, so a fifth ring only appears once asked for;
    the others have a floor of 1 and cannot be switched off this way. */
 const DEFAULT_GOALS = { strength: 3, runs: 2, walks: 2, mobility: 2, other: 0 };
+/* Every target can be 0, which hides its ring (#v4.10.4). Read with an
+   explicit "was it set" check: the old `+g.x || DEFAULT` treated a stored 0
+   as missing and quietly put the default back. */
 function getGoals(profile) {
   const g = (profile && profile.goals) || {};
-  return {
-    strength: Math.max(1, Math.min(14, +g.strength || DEFAULT_GOALS.strength)),
-    runs:     Math.max(1, Math.min(14, +g.runs     || DEFAULT_GOALS.runs)),
-    walks:    Math.max(1, Math.min(14, +g.walks    || DEFAULT_GOALS.walks)),
-    mobility: Math.max(1, Math.min(14, +g.mobility || DEFAULT_GOALS.mobility)),
-    other:    Math.max(0, Math.min(14, +g.other    || DEFAULT_GOALS.other)),
+  const pick = k => {
+    const n = (g[k] === undefined || g[k] === null || g[k] === "") ? DEFAULT_GOALS[k] : +g[k];
+    return Math.max(0, Math.min(14, isNaN(n) ? DEFAULT_GOALS[k] : n));
   };
+  return { strength: pick("strength"), runs: pick("runs"), walks: pick("walks"),
+           mobility: pick("mobility"), other: pick("other") };
 }
 
 function GoalRing({ value, target, col, label }) {
@@ -5781,9 +5783,9 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
       {/* ── Wordmark + greeting ── */}
       {/* Mark and greeting on one line across the top (#v4.10.2) */}
       <div className="fu" style={{marginBottom:8,display:"flex",
-        alignItems:"center",gap:11}}>
+        alignItems:"center",justifyContent:"space-between",gap:11}}>
         <Mark sz={38} bare />
-        <div style={{fontSize:17,lineHeight:1.2,fontFamily:FONT.ui,
+        <div style={{fontSize:17,lineHeight:1.2,fontFamily:FONT.ui,textAlign:"right",
           minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
           <span style={{color:C.inkSoft,fontWeight:500}}>{greetingBase}</span>
           {greetingName && (
@@ -5794,7 +5796,8 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
         </div>
       </div>
 
-      {/* ── Weekly goal rings ── */}
+      {/* ── Weekly goal rings — one per target above zero (#v4.10.4) ── */}
+      {(goals.strength + goals.runs + goals.walks + goals.mobility + goals.other) > 0 && (
       <Card className="fu" style={{padding:"11px 16px 9px",marginBottom:10,animationDelay:"0.06s"}}>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:7}}>
           <span style={{fontSize:11,fontWeight:600,color:C.inkSoft,
@@ -5803,15 +5806,14 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
           </span>
         </div>
         <div style={{display:"flex",gap:8}}>
-          <GoalRing value={wkStrengthN} target={goals.strength} col={ACT.strength.col} label="Strength" />
-          <GoalRing value={wkRunsN}     target={goals.runs}     col={ACT.run.col}      label="Runs" />
-          <GoalRing value={wkWalksN}    target={goals.walks}    col={ACT.walk.col}     label="Walks" />
-          <GoalRing value={wkCoreN}     target={goals.mobility} col={ACT.core.col}     label="Mobility" />
-          {goals.other > 0 && (
-            <GoalRing value={wkOtherN} target={goals.other} col={ACT.other.col} label="Other" />
-          )}
+          {goals.strength > 0 && <GoalRing value={wkStrengthN} target={goals.strength} col={ACT.strength.col} label="Strength" />}
+          {goals.runs     > 0 && <GoalRing value={wkRunsN}     target={goals.runs}     col={ACT.run.col}      label="Runs" />}
+          {goals.walks    > 0 && <GoalRing value={wkWalksN}    target={goals.walks}    col={ACT.walk.col}     label="Walks" />}
+          {goals.mobility > 0 && <GoalRing value={wkCoreN}     target={goals.mobility} col={ACT.core.col}     label="Mobility" />}
+          {goals.other    > 0 && <GoalRing value={wkOtherN}    target={goals.other}    col={ACT.other.col}    label="Other" />}
         </div>
       </Card>
+      )}
 
       {/* ── Interactive Calendar — tap any day to view & log ── */}
       <Card className="fu" style={{padding:"10px 14px 11px",marginBottom:0,animationDelay:"0.08s"}}>
@@ -9778,9 +9780,8 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
         ["mobility","Mobility / core"],["other","Other"]].map(([k, lbl]) => {
         const g = getGoals(profile);
         const v = g[k];
-        // Other may be 0 — that is how you turn its ring off. The rest start at 1.
-        const floor = k === "other" ? 0 : 1;
-        const setGoal = (nv) => set("goals", { ...g, [k]: Math.max(floor, Math.min(14, nv)) });
+        // Any target can be 0 — that is how you turn its ring off (#v4.10.4)
+        const setGoal = (nv) => set("goals", { ...g, [k]: Math.max(0, Math.min(14, nv)) });
         return (
           <SettingsRow key={k} label={lbl}>
             <div style={{display:"flex",alignItems:"center",gap:12}}>
@@ -9798,15 +9799,15 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
                 +
               </button>
               <span style={{fontSize:11,color:C.inkMuted,marginLeft:2}}>
-                {k === "other" && v === 0 ? "off" : "/ week"}
+                {v === 0 ? "off" : "/ week"}
               </span>
             </div>
           </SettingsRow>
         );
       })}
       <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.55,margin:"-4px 2px 4px"}}>
-        Other counts rides, swims, HIIT and anything logged as Other — everything
-        the four rings above don't. Leave it at zero to hide that ring.
+        Set any target to zero to hide its ring. Other counts rides, swims, HIIT
+        and anything logged as Other — everything the four rings above don't.
       </div>
 
       {/* ════ APPEARANCE ════ */}
