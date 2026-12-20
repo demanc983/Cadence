@@ -1021,7 +1021,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.8";
+const APP_VERSION = "v4.10.9";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -5960,7 +5960,6 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
               margin:"0 2px 5px"}}>
               <span style={{fontSize:TYPE[0],fontWeight:600,color:C.inkSoft,
                 textTransform:"uppercase",letterSpacing:"0.09em"}}>{title}</span>
-              {isNow && <span style={{fontSize:TYPE[0],color:C.inkMuted}}>{mName} so far</span>}
             </div>
             <div style={{display:"grid",gridTemplateColumns:"repeat(4, minmax(0, 1fr))",gap:6}}>
               {tiles.map(t => (
