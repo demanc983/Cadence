@@ -805,9 +805,26 @@ const ACT = {
   walk:     {col:"#9CC4A4", label:"Walk"},
   cycle:    {col:"#7C6BAF", label:"Cycle"},
   swim:     {col:"#3E8E9C", label:"Swim"},     // #v4.8.0
+  other:    {col:"#C9A227", label:"Other"},    // #v4.8.2 — ski, row, racket…
   hiit:     {col:"#C2563C", label:"HIIT"},
   stats:    {col:"#A07830", label:"Stats"},
 };
+/* Sports with no category of their own (#v4.8.2). Rowing, skiing, a racket
+   game and the rest arrive from Health as the generic "workout" and used to
+   show the dumbbell, so a day on the slopes looked like a day in the gym.
+   An allowlist rather than a catch-all: workouts you build in Train are also
+   type "workout" and must stay Strength. */
+const OTHER_SPORT = new RegExp([
+  "row(ing)?", "ski(ing|s)?", "snowboard", "skat(e|ing)", "surf", "paddle",
+  "kayak", "canoe", "sail", "climb(ing)?", "boulder", "basketball", "football",
+  "soccer", "rugby", "cricket", "hockey", "volleyball", "baseball", "netball",
+  "tennis", "badminton", "squash", "pickleball", "padel", "table tennis",
+  "golf", "box(ing)?", "martial", "karate", "judo", "fenc(e|ing)", "danc(e|ing)",
+  "cardio dance", "mixed cardio", "elliptical", "stair", "ski machine",
+  "horse", "equestrian", "archery", "bowling", "curling", "lacrosse",
+  "handball", "water polo", "wrestl", "other workout",
+].join("|"), "i");
+
 function actCfg(s) {
   // Maps a session to its activity colour/label — identical to calendar dots
   const label = (s.label || "").toLowerCase();
@@ -815,6 +832,7 @@ function actCfg(s) {
   const isCore = (s.type === "workout" && s.workoutId === "core") ||
     (s.type === "strength" && /core|yoga|mobility|pilates|stretch|flexibility|cooldown/.test(label));
   if (isCore) return ACT.core;
+  if (OTHER_SPORT.test(label)) return ACT.other;          // #v4.8.2
   if (s.type === "workout" || s.type === "strength") return ACT.strength;
   if (s.type === "run") {
     if (/cycle|cycling|bike|ride/.test(label)) return ACT.cycle;
@@ -979,7 +997,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.8.1";
+const APP_VERSION = "v4.8.2";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -1252,6 +1270,8 @@ const ACT_ICON_COL = {
   walk:     "#9CC4A4", // ACT.walk
   cycle:    "#7C6BAF", // ACT.cycle
   hiit:     "#C2563C", // HIIT — timer
+  swim:     "#3E8E9C", // ACT.swim
+  other:    "#C9A227", // ACT.other — anything without a category
 };
 function ActIcon({ kind, sz = 12, col }) {
   const c = col || ACT_ICON_COL[kind] || C.ink;
@@ -1335,6 +1355,29 @@ function ActIcon({ kind, sz = 12, col }) {
     );
   }
   // mobility
+  // Swimmer: head, outstretched arm, and the water under them (#v4.8.2)
+  if (kind === "swim") {
+    return (
+      <svg width={sz} height={sz} viewBox="0 0 24 24" fill="none"
+        stroke={c} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="15.5" cy="7" r="1.9" fill={c} stroke="none" />
+        <path d="M4 11.5l5.5-2.2 4 3.2" />
+        <path d="M2.5 17.2c1.6 0 1.6 1.4 3.2 1.4s1.6-1.4 3.2-1.4 1.6 1.4 3.2 1.4 1.6-1.4 3.2-1.4 1.6 1.4 3.2 1.4 1.6-1.4 3.2-1.4" />
+      </svg>
+    );
+  }
+  /* Anything without a category of its own (#v4.8.2) — a four-point spark.
+     Deliberately not a sport: it stands for "something else", and reads
+     differently from every other glyph in the legend at 9.5px. */
+  if (kind === "other") {
+    return (
+      <svg width={sz} height={sz} viewBox="0 0 24 24" fill="none"
+        stroke={c} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 3.2c0 4 1.6 5.6 5.6 5.6-4 0-5.6 1.6-5.6 5.6 0-4-1.6-5.6-5.6-5.6 4 0 5.6-1.6 5.6-5.6Z" />
+        <path d="M17.8 15.2c0 2.3.9 3.2 3.2 3.2-2.3 0-3.2.9-3.2 3.2 0-2.3-.9-3.2-3.2-3.2 2.3 0 3.2-.9 3.2-3.2Z" />
+      </svg>
+    );
+  }
   return (
     <svg width={sz} height={sz} viewBox="0 0 24 24" fill="none"
       stroke={c} strokeWidth={2.1} strokeLinecap="round" strokeLinejoin="round">
@@ -5341,10 +5384,13 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
             const hasHiit     = daySessions.some(s => s.hiit || s.mode === "tabata" || s.mode === "emom" || s.mode === "amrap");
             const hasCore     = daySessions.some(s => isCoreS(s) && !s.hiit);
             const hasStrength = daySessions.some(s =>
-              (s.type === "strength" || s.type === "workout") && !isCoreS(s) && !s.hiit);
+              (s.type === "strength" || s.type === "workout") && !isCoreS(s) && !s.hiit
+              && actCfg(s) !== ACT.other);
             const hasRun      = daySessions.some(s => actCfg(s) === ACT.run);
             const hasWalk     = daySessions.some(s => actCfg(s) === ACT.walk);
             const hasCycle    = daySessions.some(s => actCfg(s) === ACT.cycle);
+            const hasSwim     = daySessions.some(s => actCfg(s) === ACT.swim);   // #v4.8.0
+            const hasOther    = daySessions.some(s => actCfg(s) === ACT.other);  // #v4.8.2
             const hasStats    = daySessions.some(s => s.type === "stats");
             const active      = daySessions.length > 0;
             return (
@@ -5369,6 +5415,8 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
                       hasRun      && "run",
                       hasWalk     && "walk",
                       hasCycle    && "cycle",
+                      hasSwim     && "swim",
+                      hasOther    && "other",
                     ].filter(Boolean).map((kind, di) => (
                       <ActIcon key={di} kind={kind} sz={9.5}
                         col={isToday ? "#FFFFFF" : undefined} />
@@ -5388,7 +5436,10 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
 
         {/* Legend */}
         <div style={{marginTop:8,paddingTop:8,borderTop:"1px solid " + C.lineSoft}}>
-          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+          {/* Eight entries no longer fit one row at the 11px floor, so they
+             wrap and centre instead of being squeezed. (#v4.8.2) */}
+          <div style={{display:"flex",flexWrap:"wrap",justifyContent:"center",
+            alignItems:"center",gap:"7px 13px"}}>
             {[
               {kind:"strength", label:"Strength"},
               {kind:"hiit",     label:"HIIT"},
@@ -5396,6 +5447,8 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
               {kind:"run",      label:"Run"},
               {kind:"walk",     label:"Walk"},
               {kind:"cycle",    label:"Cycle"},
+              {kind:"swim",     label:"Swim"},
+              {kind:"other",    label:"Other"},
             ].map(item => (
               <div key={item.label} style={{display:"flex",alignItems:"center",gap:4}}>
                 <ActIcon kind={item.kind} sz={13} />
@@ -6520,6 +6573,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
     { key: "walk",     label: "Walk",     col: ACT.walk.col },
     { key: "cycle",    label: "Cycle",    col: ACT.cycle.col },
     { key: "swim",     label: "Swim",     col: ACT.swim.col },
+    { key: "other",    label: "Other",    col: ACT.other.col },
     { key: "strength", label: "Strength", col: ACT.strength.col },
     { key: "hiit",     label: "HIIT",     col: ACT.hiit.col },
     { key: "core",     label: "Mobility", col: ACT.core.col },
@@ -6530,6 +6584,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
     if (a === ACT.walk) return "walk";
     if (a === ACT.cycle) return "cycle";
     if (a === ACT.swim) return "swim";
+    if (a === ACT.other) return "other";
     if (a === ACT.hiit) return "hiit";
     if (a === ACT.core) return "core";
     return "strength";
