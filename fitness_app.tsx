@@ -920,7 +920,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.6.1";
+const APP_VERSION = "v4.6.2";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -6686,22 +6686,6 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         </div>
       </Card>
 
-      {/* Records live in a sheet rather than cluttering the scroll */}
-      <button onClick={() => { haptic(8); setShowRecords(true); }}
-        style={{width:"100%",background:C.surface,border:"1px solid " + C.line,borderRadius:13,
-          padding:"13px 16px",cursor:"pointer",fontFamily:FONT.ui,display:"flex",
-          alignItems:"center",gap:12,textAlign:"left",marginBottom:8}}>
-        <div style={{width:34,height:34,borderRadius:10,background:C.sageFog,flexShrink:0,
-          display:"flex",alignItems:"center",justifyContent:"center"}}>
-          <Ic n="trophy" sz={15} col={C.sageDark} />
-        </div>
-        <div style={{flex:1}}>
-          <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Personal records</div>
-          <div style={{fontSize:10.5,color:C.inkMuted,marginTop:1}}>Best ever at every distance</div>
-        </div>
-        <div style={{color:C.sageLight,fontSize:19}}>{"\u203A"}</div>
-      </button>
-
       {monthSummary.sessions > 0 && (
         <Card style={{padding:"16px 18px",marginBottom:8,
           background:"linear-gradient(135deg," + C.sageFog + "," + C.surface + ")",
@@ -7145,6 +7129,23 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           </Card>
         ))}
       </div>
+
+      {/* Records live in a sheet rather than cluttering the scroll. They sit with
+         the running stats (#v4.6.2) — every record in the sheet is a run. */}
+      <button onClick={() => { haptic(8); setShowRecords(true); }}
+        style={{width:"100%",background:C.surface,border:"1px solid " + C.line,borderRadius:13,
+          padding:"13px 16px",cursor:"pointer",fontFamily:FONT.ui,display:"flex",
+          alignItems:"center",gap:12,textAlign:"left",marginBottom:8}}>
+        <div style={{width:34,height:34,borderRadius:10,background:C.sageFog,flexShrink:0,
+          display:"flex",alignItems:"center",justifyContent:"center"}}>
+          <Ic n="trophy" sz={15} col={C.sageDark} />
+        </div>
+        <div style={{flex:1}}>
+          <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Personal records</div>
+          <div style={{fontSize:10.5,color:C.inkMuted,marginTop:1}}>Best ever at every distance</div>
+        </div>
+        <div style={{color:C.sageLight,fontSize:19}}>{"\u203A"}</div>
+      </button>
 
       <div style={{display:"flex",gap:8,marginBottom:8}}>
         <StatCard label="Runs / wk" value={runsPerWk || "-"} icon="chart" col={C.sage}
