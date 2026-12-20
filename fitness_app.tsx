@@ -920,7 +920,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.5.3";
+const APP_VERSION = "v4.5.4";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -955,7 +955,7 @@ function useDevice() {
   return d;
 }
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const SCHEMA_KEY = "logit_v1_schema";
 // MIGRATIONS[n] upgrades localStorage from shape (n-1) -> n. Add as needed.
 const MIGRATIONS = {
@@ -982,6 +982,17 @@ const MIGRATIONS = {
     const list = JSON.parse(raw);
     if (!Array.isArray(list) || !list.length) return;
     const cleaned = dedupeSessions(list);
+    if (cleaned.length < list.length) ls.setItem("logit_v1_sessions", JSON.stringify(cleaned));
+  },
+  /* 4 — also drop the activities Apple Health already holds that were logged
+     by hand or pulled in by an older import. Up to now that pass had to be run
+     by hand from Settings; totals should simply be right on their own. */
+  4: (ls) => {
+    const raw = ls.getItem("logit_v1_sessions");
+    if (!raw) return;
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list) || !list.length) return;
+    const cleaned = cleanSessions(list);
     if (cleaned.length < list.length) ls.setItem("logit_v1_sessions", JSON.stringify(cleaned));
   },
 };
@@ -7325,6 +7336,20 @@ function sessionContentKey(s) {
   const dist = s.distance != null ? (+s.distance).toFixed(2) : "";
   return "c:" + s.date + "|" + kind + "|" + dist + "|" + (s.duration || "");
 }
+/* Everything the app does to keep one activity counted once: collapse exact
+   copies, then drop a hand-logged or older-imported session that Apple Health
+   already holds. Used by the schema migration and after every import, so the
+   totals stay right without anyone having to tidy up. */
+function cleanSessions(list) {
+  const base = dedupeSessions(list);
+  const drop = crossSourceDuplicates(base);
+  if (!drop.length) { base.removed = (list || []).length - base.length; return base; }
+  const set = new Set(drop);
+  const out = base.filter(s => !set.has(s));
+  out.removed = (list || []).length - out.length;
+  return out;
+}
+
 /* The same real activity can reach the app twice by different routes: logged by
    hand (or pulled in by an older import) and again from Apple Health. Those are
    not byte-identical — a hand-typed "10km run" against Health's 10.02km — so the
@@ -8574,7 +8599,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
             {dupeMsg != null
               ? (dupeMsg === 0 ? "Nothing removed" : dupeMsg + " session" + (dupeMsg === 1 ? "" : "s") + " removed")
-              : "The same activity counted twice inflates your totals"}
+              : "Runs automatically after an import \u2014 check again any time"}
           </div>
         </div>
         <div style={{color:C.sageLight,fontSize:20}}>{"\u203A"}</div>
@@ -8585,7 +8610,8 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           <div style={{textAlign:"center",padding:"22px 0"}}>
             <div style={{fontFamily:FONT.display,fontSize:20,color:C.sageDark}}>Nothing to clean up</div>
             <div style={{fontSize:12,color:C.inkMuted,marginTop:7}}>
-              No session appears twice. Your totals are counting each activity once.
+              Every activity is counted once. This runs by itself after an import,
+              so there is usually nothing left to find here.
             </div>
           </div>
         ) : dupeScan ? (
@@ -9334,13 +9360,13 @@ export default function App() {
       }
     }
     if (mode === "replace") {
-      setUserSessions(newOnes);
+      setUserSessions(cleanSessions(newOnes));
     } else {
       setUserSessions(p => {
-        // Dedupe the COMBINED list, not just the incoming one — that also
-        // collapses duplicates already sitting in the store from an earlier
-        // import that used the other id scheme.
-        return dedupeSessions([...p, ...newOnes]);
+        // Clean the COMBINED list, not just the incoming one: that collapses
+        // copies already in the store from an earlier import, and drops the
+        // hand-logged version of anything Health now covers.
+        return cleanSessions([...p, ...newOnes]);
       });
     }
   }
