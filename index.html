@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="9b1cfea404" />
+  <meta name="cadence-build" content="213b1e677c" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -993,7 +993,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.6.0";
+const APP_VERSION = "v4.6.1";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -6378,8 +6378,9 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
     age: profile && +profile.age, sex: profile && profile.sex, weeklyActiveDays });
 
   // ── Workout breakdown data ──
-  const strengthN = sessions.filter(s => actCfg(s) === ACT.strength).length;
-  const mobilityN = sessions.filter(s => actCfg(s) === ACT.core).length;
+  // Counts follow the selected range, like everything else on this screen
+  const strengthN = rSessions.filter(s => actCfg(s) === ACT.strength).length;
+  const mobilityN = rSessions.filter(s => actCfg(s) === ACT.core).length;
 
   const prs = {};
   workouts.forEach(wk => {
@@ -6464,9 +6465,9 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
     (def.sections || []).forEach(sec => (sec.exercises || []).forEach(ex => fn(ex, gi++)));
   };
 
-  // #1 — muscle balance over the last 30 days, counted in sets
+  // #1 — muscle balance across the selected range, counted in sets
   const muscleBalance = (() => {
-    const since = localISO(new Date(Date.now() - 30 * 86400000));
+    const since = rangeFrom;
     const counts = {}; MUSCLE_ORDER.forEach(m => counts[m] = 0);
     let any = false;
     workouts.filter(s => s.date >= since).forEach(s => {
@@ -6980,12 +6981,15 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       {statTab === "training" && (<>
       <SecHead icon="dumbbell" label="Workouts" first />
       <div style={{display:"flex",gap:8,marginBottom:8}}>
-        <Card onClick={() => setListSheet({title:"All Sessions (" + sessions.length + ")", sessions})}
+        <Card onClick={() => setListSheet({
+            title: (range.days ? "Last " + range.label.toLowerCase() : "All sessions")
+                   + " (" + rSessions.length + ")",
+            sessions: rSessions })}
           style={{flex:1,padding:"13px 8px",textAlign:"center",cursor:"pointer",
             border:"1px solid " + C.sagePale}}>
           <Ic n="chart" sz={15} col={C.sage} />
           <div style={{fontFamily:FONT.display,fontSize:22,color:C.ink,marginTop:5,lineHeight:1}}>
-            {sessions.length}
+            {rSessions.length}
           </div>
           <div style={{fontSize:9,color:C.inkMuted,textTransform:"uppercase",
             letterSpacing:"0.08em",marginTop:2}}>Sessions</div>
@@ -7053,7 +7057,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         <SecHead icon="chart" label="Training insights" />
       )}
 
-      {/* #1 — Muscle focus (last 30 days, by sets) */}
+      {/* #1 — Muscle focus across the selected range, by sets */}
       {muscleBalance && (() => {
         const max = Math.max(1, ...MUSCLE_ORDER.map(m => muscleBalance[m]));
         const total = MUSCLE_ORDER.reduce((a, m) => a + muscleBalance[m], 0);
@@ -7062,7 +7066,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         return (
           <Card style={{padding:"14px 16px",marginBottom:8}}>
             <div style={{fontSize:10,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
-              letterSpacing:"0.09em",marginBottom:12}}>Muscle focus · last 30 days</div>
+              letterSpacing:"0.09em",marginBottom:12}}>Muscle focus · {range.days ? "last " + range.label.toLowerCase() : "all time"}</div>
             {MUSCLE_ORDER.map(m => (
               <div key={m} style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}>
                 <span style={{fontSize:11,color:C.inkMid,width:64,flexShrink:0}}>{m}</span>
