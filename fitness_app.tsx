@@ -1021,7 +1021,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.2";
+const APP_VERSION = "v4.10.3";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -5359,36 +5359,6 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
     s.type !== "stats" && RING_ACTS.indexOf(actCfg(s)) < 0).length;
   const goals = getGoals(profile);   // user-settable weekly targets (#6)
 
-  // ── Up next — least recently done workout ──
-  const upNext = (() => {
-    const list = Object.values(wks).filter(wk => !wk.starter).map(wk => {
-      const last = sessions
-        .filter(s => s.type === "workout" && s.workoutId === wk.id)
-        .map(s => s.date).sort().pop() || null;
-      return { wk, last };
-    });
-    const never = list.find(x => !x.last);
-    if (never) return never;
-    return list.sort((a, b) => (a.last < b.last ? -1 : 1))[0];
-  })();
-  const daysSince = upNext.last
-    ? Math.floor((new Date(todayISO() + "T00:00:00") - new Date(upNext.last + "T00:00:00")) / 86400000)
-    : null;
-
-  // Rest-day awareness — count consecutive recent days with a strenuous session
-  const trainStreak = (() => {
-    const strenuous = new Set(sessions
-      .filter(s => {
-        const k = actCfg(s);
-        return k === ACT.strength || k === ACT.run;
-      })
-      .map(s => s.date));
-    let n = 0; const d = new Date();
-    while (strenuous.has(localISO(d))) { n++; d.setDate(d.getDate() - 1); }
-    return n;
-  })();
-  const suggestRest = trainStreak >= 3;
-
   const sm = {};
   sessions.forEach(s => { if (!sm[s.date]) sm[s.date] = []; sm[s.date].push(s); });
 
@@ -5823,72 +5793,6 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
           )}
         </div>
       </div>
-
-      {/* ── Up next workout ── */}
-      {suggestRest ? (
-        <Card className="fu" onClick={() => onStart("core")}
-          style={{marginBottom:10,animationDelay:"0.03s",cursor:"pointer",
-            border:"1px solid " + C.sagePale,
-            background:"linear-gradient(135deg," + C.sageFog + "," + C.surface + ")"}}>
-          <div style={{padding:"11px 14px",display:"flex",alignItems:"center",gap:12}}>
-            <div style={{width:40,height:40,borderRadius:12,background:C.surface,
-              border:"1px solid " + C.sagePale,
-              display:"flex",alignItems:"center",justifyContent:"center",
-              fontSize:20,flexShrink:0}}>
-              {"🌙"}
-            </div>
-            <div style={{flex:1}}>
-              <div style={{fontSize:11,fontWeight:700,color:C.sage,
-                textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:1}}>
-                Recovery
-              </div>
-              <div style={{fontFamily:FONT.display,fontSize:15,color:C.ink,lineHeight:1.1}}>
-                {trainStreak} hard days in a row
-              </div>
-              <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
-                Consider a rest day, or some light mobility work
-              </div>
-            </div>
-            <div style={{background:ACT.core.col,color:C.white,fontSize:11,fontWeight:700,
-              padding:"7px 13px",borderRadius:100,flexShrink:0}}>
-              Mobility
-            </div>
-          </div>
-        </Card>
-      ) : (
-        <Card className="fu" onClick={() => onStart(upNext.wk.id)}
-          style={{marginBottom:10,animationDelay:"0.03s",cursor:"pointer",
-            border:"1px solid " + C.sagePale,
-            background:"linear-gradient(135deg," + C.sageFog + "," + C.surface + ")"}}>
-          <div style={{padding:"11px 14px",display:"flex",alignItems:"center",gap:12}}>
-            <div style={{width:40,height:40,borderRadius:12,background:C.surface,
-              border:"1px solid " + C.sagePale,
-              display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-              <ActIcon kind={workoutIconKind(upNext.wk)} sz={20} />
-            </div>
-            <div style={{flex:1}}>
-              <div style={{fontSize:11,fontWeight:700,color:C.sage,
-                textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:1}}>
-                Up Next
-              </div>
-              <div style={{fontFamily:FONT.display,fontSize:15,color:C.ink,lineHeight:1.1}}>
-                {upNext.wk.label}
-              </div>
-              <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
-                {upNext.last
-                  ? (daysSince === 0 ? "done today"
-                    : daysSince === 1 ? "last done yesterday"
-                    : "last done " + daysSince + " days ago")
-                  : "not yet attempted"}
-              </div>
-            </div>
-            <div style={{background:C.sage,color:C.white,fontSize:11,fontWeight:700,
-              padding:"7px 14px",borderRadius:100,flexShrink:0}}>
-              Start
-            </div>
-          </div>
-        </Card>
-      )}
 
       {/* ── Weekly goal rings ── */}
       <Card className="fu" style={{padding:"11px 16px 9px",marginBottom:10,animationDelay:"0.06s"}}>
@@ -10596,7 +10500,7 @@ function Onboarding({ onDone, scheme, setScheme }) {
 ============================================================ */
 function Tutorial({ firstName, setTab, onClose }) {
   const STEPS = [
-    { tab:"home", title:"Home", body:"Your week at a glance. The rings up top track your weekly goals, and \u201CUp Next\u201D suggests your next session. Recent activity sits below." },
+    { tab:"home", title:"Home", body:"Your week at a glance. The rings up top track your weekly goals, and the calendar below shows every day you trained." },
     { tab:"train", title:"Train", body:"All your workouts, grouped in folders by type. Tap a workout to view it, then Start. Build your own or edit any workout exercise-by-exercise." },
     { tab:"train", title:"During a workout", body:"When you start, tick each set as you go, type the reps you actually hit in the little box, and a rest timer counts down automatically between sets." },
     { tab:"stats", title:"Stats", body:"Everything you log becomes insight here \u2014 weekly volume, muscle balance, and your progress on each exercise over time." },
