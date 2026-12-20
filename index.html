@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="2aa58f7700" />
+  <meta name="cadence-build" content="13a3f46673" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -1097,7 +1097,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.5";
+const APP_VERSION = "v4.10.6";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -6004,6 +6004,58 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
           </div>
         </div>
       </Card>
+
+      {/* Month in review (#v4.10.6) — follows the month the calendar shows */}
+      {(() => {
+        const pre = y + "-" + pad2(m + 1);
+        const ms = sessions.filter(s => s.type !== "stats" && (s.date || "").startsWith(pre));
+        const runKm = ms.filter(s => actCfg(s) === ACT.run)
+          .reduce((a, s) => a + (+s.distance || 0), 0);
+        const strMin = Math.round(ms.filter(s => actCfg(s) === ACT.strength)
+          .reduce((a, s) => a + (s.durationSecs ? s.durationSecs : (durToSeconds(s.duration) || 0)), 0) / 60);
+        const nowD = new Date();
+        const isNow = y === nowD.getFullYear() && m === nowD.getMonth();
+        const mName = new Date(y, m).toLocaleDateString("en-GB", {month:"long"});
+        const title = isNow ? "This month" : mName + (y !== nowD.getFullYear() ? " " + y : "");
+        const tiles = [
+          { k:"sessions", label:"Sessions", val:String(ms.length), unit:"", col:C.sage, icon:null },
+          { k:"run", label:"Run", val:runKm >= 100 ? String(Math.round(runKm)) : runKm.toFixed(1), unit:"km", col:ACT.run.col, icon:"run" },
+          { k:"strength", label:"Strength", val:String(strMin), unit:"min", col:ACT.strength.col, icon:"strength" },
+        ];
+        return (
+          <div className="fu" style={{marginTop:14}}>
+            <div style={{display:"flex",alignItems:"baseline",justifyContent:"space-between",
+              margin:"0 2px 8px"}}>
+              <span style={{fontSize:TYPE[0],fontWeight:600,color:C.inkSoft,
+                textTransform:"uppercase",letterSpacing:"0.09em"}}>{title}</span>
+              {isNow && <span style={{fontSize:TYPE[0],color:C.inkMuted}}>{mName} so far</span>}
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(3, 1fr)",gap:10}}>
+              {tiles.map(t => (
+                <div key={t.k} style={{aspectRatio:"1 / 1",background:C.surface,borderRadius:16,
+                  border:"1px solid " + C.lineSoft,boxShadow:"0 2px 12px " + C.shadow,
+                  padding:"12px 9px 11px 12px",display:"flex",flexDirection:"column",
+                  justifyContent:"space-between",position:"relative",overflow:"hidden",minWidth:0}}>
+                  <div style={{position:"absolute",left:0,top:0,bottom:0,width:3,background:t.col}} />
+                  <div style={{display:"flex",alignItems:"center",gap:4,minWidth:0}}>
+                    {t.icon
+                      ? <ActIcon kind={t.icon} sz={13} />
+                      : <span style={{width:8,height:8,borderRadius:4,background:t.col,flexShrink:0}} />}
+                    <span style={{fontSize:TYPE[0],fontWeight:600,color:C.inkMuted,
+                      textTransform:"uppercase",letterSpacing:"0.03em",whiteSpace:"nowrap",
+                      overflow:"hidden",textOverflow:"ellipsis"}}>{t.label}</span>
+                  </div>
+                  <div style={{display:"flex",alignItems:"baseline",gap:3,minWidth:0}}>
+                    <span style={{fontFamily:FONT.display,fontSize:t.val.length >= 4 ? TYPE[6] : TYPE[7],lineHeight:1,
+                      color:C.ink,whiteSpace:"nowrap"}}>{t.val}</span>
+                    {t.unit && <span style={{fontSize:TYPE[2],color:C.inkSoft,fontWeight:500}}>{t.unit}</span>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
 
     </div>
   );
