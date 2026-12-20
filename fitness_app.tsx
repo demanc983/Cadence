@@ -1021,7 +1021,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.1";
+const APP_VERSION = "v4.10.2";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -1521,19 +1521,28 @@ function Btn({ label, onClick, primary, small, full, icon, health, disabled, sty
 /* The Cadence mark (#v4.9.9). Same geometry as icon.svg, inline so it costs
    no request and stays sharp at any size. Fixed brand colours on purpose —
    it is the logo, not themed furniture. */
-function Mark({ sz = 34, radius }) {
-  /* The rounding lives on a wrapper: border-radius on an <svg> does not
-     reliably clip its own painted content. */
+function Mark({ sz = 34, radius, bare }) {
+  /* `bare` drops the tile and sits the ring straight on the page, in the
+     theme's own greens rather than the icon's fixed ones — on a near-black
+     canvas the icon's dark ring is invisible, and on cream its bright green
+     has nothing to sit against. The tiled version keeps the brand colours,
+     because that is the app icon. (#v4.10.2)
+     The rounding lives on a wrapper either way: border-radius on an <svg>
+     does not reliably clip its own painted content. */
+  const back = bare ? C.sageLight : "#1D5A43";
+  const main = bare ? C.sageDark  : "#9BEA6B";
+  const dot  = bare ? C.canvas    : "#F8F7F4";
   return (
-    <div style={{width:sz, height:sz, flexShrink:0, overflow:"hidden",
-      borderRadius:radius == null ? sz * 0.28 : radius, lineHeight:0}}>
+    <div style={{width:sz, height:sz, flexShrink:0,
+      overflow:bare ? "visible" : "hidden",
+      borderRadius:bare ? 0 : (radius == null ? sz * 0.28 : radius), lineHeight:0}}>
     <svg width={sz} height={sz} viewBox="0 0 1024 1024" style={{display:"block"}}>
-      <rect width="1024" height="1024" fill="#0E3B2C" />
+      {!bare && <rect width="1024" height="1024" fill="#0E3B2C" />}
       <path d="M 702.9 702.9 A 270 270 0 1 1 702.9 321.1" fill="none"
-        stroke="#1D5A43" strokeWidth="120" strokeLinecap="round" />
+        stroke={back} strokeWidth="120" strokeLinecap="round" />
       <path d="M 702.9 702.9 A 270 270 0 1 1 374.6 279.6" fill="none"
-        stroke="#9BEA6B" strokeWidth="120" strokeLinecap="round" />
-      <circle cx="374.6" cy="279.6" r="30" fill="#F8F7F4" />
+        stroke={main} strokeWidth="120" strokeLinecap="round" />
+      <circle cx="374.6" cy="279.6" r="30" fill={dot} />
     </svg>
     </div>
   );
@@ -5800,20 +5809,17 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
         onDelete={(id) => { setRunDetail(null); onDeleteSession(id); }} />
 
       {/* ── Wordmark + greeting ── */}
+      {/* Mark and greeting on one line across the top (#v4.10.2) */}
       <div className="fu" style={{marginBottom:8,display:"flex",
-        alignItems:"flex-start",justifyContent:"space-between"}}>
-        {/* The mark alone — the wordmark and tagline are gone (#v4.10.1) */}
-        <Mark sz={46} />
-        <div style={{textAlign:"right",marginTop:3,maxWidth:"48%",flexShrink:1}}>
-          <div style={{fontSize:15,color:C.ink,fontWeight:600,lineHeight:1.15,
-            fontFamily:FONT.ui}}>
-            {greetingBase}
-          </div>
+        alignItems:"center",gap:11}}>
+        <Mark sz={38} bare />
+        <div style={{fontSize:17,lineHeight:1.2,fontFamily:FONT.ui,
+          minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
+          <span style={{color:C.inkSoft,fontWeight:500}}>{greetingBase}</span>
           {greetingName && (
-            <div style={{fontSize:20,color:C.sage,fontWeight:700,lineHeight:1.1,
-              letterSpacing:"-0.01em",fontFamily:FONT.ui,marginTop:1}}>
-              {greetingName}
-            </div>
+            <span style={{color:C.sage,fontWeight:700,letterSpacing:"-0.01em"}}>
+              {", " + greetingName}
+            </span>
           )}
         </div>
       </div>
