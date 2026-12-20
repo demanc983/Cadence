@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="12d932ce80" />
+  <meta name="cadence-build" content="095649a77a" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -834,6 +834,7 @@ const SECTIONS = [
   { id:"cardio",   label:"Cardio",   kind:"run"      },
   { id:"strength", label:"Strength", kind:"strength" },
   { id:"mobility", label:"Mobility", kind:"mobility" },
+  { id:"other",    label:"Other",    kind:"other"    },   // #v4.9.8
 ];
 const FOLDERS = [
   // Cardio
@@ -847,6 +848,9 @@ const FOLDERS = [
   { id:"hiit",     label:"HIIT",             emoji:"⏱️", hue:"#C2563C",  section:"strength" },
   // Mobility
   { id:"mobility", label:"Mobility & Core",  emoji:"🧘", hue:"#B86B4E",  section:"mobility" },
+  // Anything else — rowing, skiing, a racket game. Planned as steps, same as
+  // a run, because that is what those sessions are. (#v4.9.8)
+  { id:"other",    label:"Other",            emoji:"✨", hue:"#C9A227",  section:"other", cardio:"other" },
 ];
 const FOLDER_IDS = FOLDERS.map(f => f.id);
 const CARDIO_IDS = FOLDERS.filter(f => f.cardio).map(f => f.id);
@@ -1092,7 +1096,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.9.7";
+const APP_VERSION = "v4.9.8";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -3775,6 +3779,15 @@ const CARDIO_STEP_KINDS = [
   { id:"steady",   label:"Steady",   col:"#4E7257" },
   { id:"cooldown", label:"Cool-down",col:"#B86B4E" },
 ];
+/* Type 4-3-0, get 4:30 (#v4.9.8). Digits only, with the colon dropped in
+   before the last two as soon as there are three — so a pace or a duration
+   can be typed straight through without reaching for the colon. Under three
+   digits it is left alone, so "4" on the way to "4:30" isn't mangled. */
+function maskClock(v) {
+  const d = String(v == null ? "" : v).replace(/\D/g, "").slice(0, 4);
+  if (d.length <= 2) return d;
+  return d.slice(0, d.length - 2) + ":" + d.slice(-2);
+}
 const cardioStepCfg = k => CARDIO_STEP_KINDS.find(x => x.id === k) || CARDIO_STEP_KINDS[1];
 // "6 x 400m @ 4:30" / "20:00 easy" — one readable line per step
 function cardioStepText(st, disc) {
@@ -3808,10 +3821,13 @@ function CardioBuilderSheet({ open, onClose, onSaveWorkout, discipline }) {
       value: kind === "work" ? (disc === "swim" ? "0.1" : "0.4") : "2:00", reps:1, target:"" }]); };
   const del = i => { haptic(8); setSteps(p => p.filter((_, j) => j !== i)); };
   const tot = cardioTotal(steps, disc);
-  const discLabel = disc === "cycle" ? "ride" : disc === "swim" ? "swim" : "run";
+  const discLabel = disc === "cycle" ? "ride" : disc === "swim" ? "swim"
+                  : disc === "other" ? "session" : "run";
 
   return (
     <Sheet open={open} onClose={onClose} title={"Build a " + discLabel}>
+      {/* No discipline to pick in the Other section — the name says what it is */}
+      {disc !== "other" && (
       <div style={{display:"flex",gap:7,marginBottom:16}}>
         {[["run","Run"],["cycle","Ride"],["swim","Swim"]].map(([d, l]) => (
           <button key={d} onClick={() => { haptic(6); setDisc(d); }}
@@ -3825,8 +3841,10 @@ function CardioBuilderSheet({ open, onClose, onSaveWorkout, discipline }) {
           </button>
         ))}
       </div>
+      )}
       <Field label="Name" value={name} onChange={setName}
-        placeholder={disc === "run" ? "Tuesday intervals" : disc === "cycle" ? "Hill repeats" : "Endurance set"} />
+        placeholder={disc === "run" ? "Tuesday intervals" : disc === "cycle" ? "Hill repeats"
+          : disc === "other" ? "Rowing intervals" : "Endurance set"} />
 
       {steps.map((st, i) => {
         const cfg = cardioStepCfg(st.kind);
@@ -3849,22 +3867,28 @@ function CardioBuilderSheet({ open, onClose, onSaveWorkout, discipline }) {
               ))}
             </div>
             <div style={{display:"flex",gap:7}}>
-              <input value={st.value} onChange={e => upd(i,"value",e.target.value)}
-                placeholder={st.mode === "time" ? "2:00" : (disc === "swim" ? "0.1" : "0.4")}
+              <input value={st.value}
+                inputMode={st.mode === "time" ? "numeric" : "decimal"}
+                onChange={e => upd(i, "value",
+                  st.mode === "time" ? maskClock(e.target.value) : e.target.value)}
+                placeholder={st.mode === "time" ? "MM:SS" : (disc === "swim" ? "0.1" : "0.4")}
                 style={{flex:1,minWidth:0,background:C.surface,border:"1px solid " + C.line,borderRadius:9,
                   padding:"9px 11px",fontSize:13,color:C.ink,fontFamily:FONT.ui,outline:"none"}} />
               <input value={st.reps} onChange={e => upd(i,"reps",e.target.value.replace(/[^0-9]/g,""))}
                 placeholder="1" inputMode="numeric"
                 style={{width:58,background:C.surface,border:"1px solid " + C.line,borderRadius:9,
                   padding:"9px 11px",fontSize:13,color:C.ink,fontFamily:FONT.ui,outline:"none",textAlign:"center"}} />
-              <input value={st.target} onChange={e => upd(i,"target",e.target.value)}
-                placeholder={disc === "cycle" ? "km/h" : "pace"}
+              <input value={st.target} inputMode={disc === "cycle" ? "decimal" : "numeric"}
+                onChange={e => upd(i, "target",
+                  disc === "cycle" ? e.target.value : maskClock(e.target.value))}
+                placeholder={disc === "cycle" ? "km/h" : "MM:SS"}
                 style={{width:76,background:C.surface,border:"1px solid " + C.line,borderRadius:9,
                   padding:"9px 11px",fontSize:13,color:C.ink,fontFamily:FONT.ui,outline:"none"}} />
             </div>
             <div style={{fontSize:11,color:C.inkMuted,marginTop:7}}>
-              {st.mode === "time" ? "mm:ss" : (disc === "swim" ? "km (0.1 = 100m)" : "km")}
-              {"  \u00B7  reps  \u00B7  target (optional)"}
+              {st.mode === "time" ? "MM:SS" : (disc === "swim" ? "km (0.1 = 100m)" : "km")}
+              {"  \u00B7  reps  \u00B7  "}
+              {disc === "cycle" ? "target km/h" : "target pace /km"}{" (optional)"}
             </div>
           </Card>
         );
@@ -6272,7 +6296,7 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
   const [shareWk,     setShareWk]     = useState(null);
   const [editing, setEditing] = useState(null);
   const [open, setOpen] = useState({}); // folders start collapsed — tap to expand
-  const [section, setSection] = useState("strength");      // #v4.9.0
+  const [section, setSection] = useState(null);            // nothing until chosen (#v4.9.8)
   const [cardioBuild, setCardioBuild] = useState(null);    // discipline being built
   const [planWk, setPlanWk] = useState(null);              // cardio plan being viewed
   const [wkSend, setWkSend] = useState(null);              // .workout export result
@@ -6287,6 +6311,7 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
        (#v4.9.0): an empty Running folder is how you discover you can put a
        session in it. Before this, empty folders were hidden and HIIT needed
        a special case to stay visible. */
+    if (!section) return [];
     return FOLDERS.filter(f => f.section === section)
       .map(f => byId[f.id] || { ...f, workouts: [] });
   })();
@@ -6634,28 +6659,36 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
         </div>
       </div>
 
-      {/* Discipline first, folders second (#v4.9.0) */}
+      {/* Discipline first, folders second (#v4.9.0). The chosen one is filled
+         in its own colour: a tinted background on a dark surface is almost
+         invisible, and this is the control the whole screen hangs off. */}
       <div className="fu" style={{display:"flex",gap:7,marginBottom:18}}>
         {SECTIONS.map(sec => {
           const on = section === sec.id;
+          const col = ACT_ICON_COL[sec.kind] || C.sage;
           return (
-            <button key={sec.id} onClick={() => { haptic(8); setSection(sec.id); }}
+            <button key={sec.id} onClick={() => { haptic(8); setSection(on ? null : sec.id); }}
               style={{flex:1,padding:"12px 4px",borderRadius:13,cursor:"pointer",
                 fontFamily:FONT.ui,display:"flex",flexDirection:"column",
-                alignItems:"center",gap:5,
-                border:"1px solid " + (on ? C.sagePale : C.lineSoft),
-                background:on ? C.sageFog : C.surface}}>
-              <ActIcon kind={sec.kind} sz={19} />
+                alignItems:"center",gap:6,
+                border:"1.5px solid " + (on ? col : C.lineSoft),
+                background:on ? col : C.surface,
+                boxShadow:on ? "0 3px 12px " + col + "55" : "none",
+                transform:on ? "translateY(-1px)" : "none",
+                transition:"background 0.15s, transform 0.15s"}}>
+              <ActIcon kind={sec.kind} sz={19} col={on ? C.white : undefined} />
               <span style={{fontSize:12,fontWeight:on ? 700 : 500,
-                color:on ? C.sageDark : C.inkMid}}>{sec.label}</span>
+                color:on ? C.white : C.inkMid}}>{sec.label}</span>
             </button>
           );
         })}
       </div>
 
       {/* New workout button — existing workouts are listed below in folders */}
+      {section && (
       <button className="fu" onClick={() => {
           if (section === "cardio") { haptic(8); setCardioBuild("run"); }
+          else if (section === "other") { haptic(8); setCardioBuild("other"); }
           else setAddMenu(true);
         }}
         style={{width:"100%",display:"flex",alignItems:"center",gap:13,
@@ -6668,15 +6701,30 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
           justifyContent:"center",fontSize:20,flexShrink:0}}>{"✨"}</div>
         <div style={{flex:1}}>
           <div style={{fontSize:17,fontWeight:700,color:C.white}}>
-            {section === "cardio" ? "New Session" : "New Workout"}
+            {(section === "cardio" || section === "other") ? "New Session" : "New Workout"}
           </div>
           <div style={{fontSize:11,color:"rgba(255,255,255,0.85)",marginTop:1}}>
             {section === "cardio" ? "Write a run, ride or swim as steps"
+              : section === "other" ? "Write any other session as steps"
               : "Build from the library or scan a screenshot"}
           </div>
         </div>
         <div style={{color:"rgba(255,255,255,0.9)",fontSize:24,flexShrink:0}}>{"\u203A"}</div>
       </button>
+      )}
+
+      {/* Nothing chosen yet — the chips above are the next thing to do. */}
+      {!section && (
+        <div className="fu" style={{textAlign:"center",padding:"34px 20px 10px"}}>
+          <div style={{fontSize:28,marginBottom:10}}>{"\u2728"}</div>
+          <div style={{fontFamily:FONT.display,fontSize:20,color:C.ink,marginBottom:6}}>
+            What are you training?
+          </div>
+          <div style={{fontSize:13,color:C.inkMuted,lineHeight:1.55}}>
+            Pick one above to see your sessions.
+          </div>
+        </div>
+      )}
 
       {folders.map((folder, fi) => {
         const isOpen = open[folder.id];
