@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="e21606f9bd" />
+  <meta name="cadence-build" content="441c6556e6" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -993,7 +993,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.6.5";
+const APP_VERSION = "v4.6.6";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -6712,17 +6712,30 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
             ["Total runs", String(runsOnly.length)],
             ["Total run km", runsOnly.reduce((a, r) => a + (r.distance || 0), 0).toFixed(0)],
             ["Total sessions", String(sessions.length)],
-            ["Highest VO2 max", vo2Series.length ? Math.max(...vo2Series.map(v => v.v)).toFixed(1) : "-"],
-            ["Lowest resting HR", rhrSeries.length ? String(Math.min(...rhrSeries.map(v => v.v))) : "-"],
+            // These two are measured by the Watch, not worked out from sessions,
+            // so an empty row means no export has been imported — say that
+            // rather than showing a dash that reads like a broken stat. (#v4.6.6)
+            ["Highest VO2 max", vo2Series.length
+              ? Math.max(...vo2Series.map(v => v.v)).toFixed(1) : "not imported"],
+            ["Lowest resting HR", rhrSeries.length
+              ? String(Math.min(...rhrSeries.map(v => v.v))) : "not imported"],
           ];
           return rows.map(([l, v]) => (
             <div key={l} style={{display:"flex",justifyContent:"space-between",
               padding:"9px 0",borderBottom:"1px solid " + C.lineSoft}}>
               <span style={{fontSize:12.5,color:C.inkMid}}>{l}</span>
-              <span style={{fontSize:12.5,fontWeight:700,color:C.ink}}>{v}</span>
+              <span style={{fontSize:12.5,fontWeight:700,
+                color:v === "not imported" ? C.inkMuted : C.ink}}>{v}</span>
             </div>
           ));
         })()}
+        {!vo2Series.length && !rhrSeries.length && (
+          <div style={{fontSize:10.5,color:C.inkMuted,lineHeight:1.5,marginTop:12}}>
+            VO2 max and resting heart rate are read straight from an Apple Health
+            export — Cadence never estimates them here. Import export.xml from
+            Settings and both fill in, along with your weigh-ins.
+          </div>
+        )}
       </Sheet>
 
       {/* ════ CYCLING RECORDS (#v4.6.5) — the ride equivalent of the above ════ */}
