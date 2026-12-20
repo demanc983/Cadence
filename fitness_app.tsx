@@ -1017,7 +1017,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.9.1";
+const APP_VERSION = "v4.9.2";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -3796,6 +3796,7 @@ function CardioBuilderSheet({ open, onClose, onSaveWorkout, discipline }) {
         onClick={() => {
           if (!name.trim() || !steps.length) return;
           onSaveWorkout({ id: "cardio_" + Date.now(), name: name.trim(),
+            label: name.trim(),          // everything else in the app reads label
             group: disc, cardio: disc, steps, created: todayISO() });
           onClose();
         }} />
@@ -4871,11 +4872,26 @@ function workoutToText(wk) {
 // A clean human-readable plan to send to someone WITHOUT the app (message/email/etc)
 function workoutToShareText(wk) {
   const lines = [];
-  lines.push(wk.emoji ? wk.emoji + " " + wk.label : wk.label);
-  const total = wk.sections.reduce((a, s) => a + s.exercises.length, 0);
+  const title = wk.name || wk.label || "Workout";
+  /* A cardio session has steps, not sections of exercises. Sharing one used
+     to read wk.sections and take the whole screen down with it. (#v4.9.2) */
+  if (wk.cardio) {
+    const t = cardioTotal(wk.steps, wk.cardio);
+    lines.push(title);
+    lines.push([t.km ? (wk.cardio === "swim" ? Math.round(t.km*1000) + "m" : t.km.toFixed(2) + "km") : null,
+                t.mins ? Math.round(t.mins) + " min" : null,
+                "via Cadence"].filter(Boolean).join(" \u00B7 "));
+    lines.push("");
+    (wk.steps || []).forEach(st => {
+      lines.push(cardioStepCfg(st.kind).label.toUpperCase().padEnd(10) + " " + cardioStepText(st, wk.cardio));
+    });
+    return lines.join("\n");
+  }
+  lines.push(wk.emoji ? wk.emoji + " " + title : title);
+  const total = (wk.sections || []).reduce((a, s) => a + s.exercises.length, 0);
   lines.push(total + " exercises \u00B7 via Cadence");
   lines.push("");
-  wk.sections.forEach(sec => {
+  (wk.sections || []).forEach(sec => {
     lines.push(sec.title.toUpperCase());
     sec.exercises.forEach(ex => {
       let l = "  \u2022 " + ex.name;
@@ -4896,7 +4912,8 @@ function workoutToShareText(wk) {
 function encodeWorkout(wk) {
   try {
     const slim = {
-      label: wk.label, emoji: wk.emoji, group: wk.group || "full",
+      label: wk.name || wk.label, emoji: wk.emoji, group: wk.group || "full",
+      ...(wk.cardio ? { cardio: wk.cardio, steps: wk.steps || [] } : {}),
       sections: (wk.sections || []).map(s => ({
         title: s.title, rounds: s.rounds || null, type: s.type || "strength",
         exercises: s.exercises.map(e => ({
@@ -4915,8 +4932,14 @@ function decodeWorkout(code) {
     const b64 = raw.startsWith("CADENCE-WK:") ? raw.slice("CADENCE-WK:".length) : raw;
     const json = decodeURIComponent(escape(atob(b64)));
     const obj = JSON.parse(json);
-    if (!obj.label || !Array.isArray(obj.sections)) return null;
-    const folder = FOLDERS.find(f => f.id === obj.group) || FOLDERS[2];
+    if (!obj.label) return null;
+    const folder = FOLDERS.find(f => f.id === obj.group) || FOLDERS.find(f => f.id === "full");
+    if (obj.cardio && Array.isArray(obj.steps)) {
+      return { id: "cardio_" + Date.now(), name: obj.label, label: obj.label,
+        tag: "Shared", group: obj.cardio, cardio: obj.cardio, hue: folder.hue,
+        steps: obj.steps, created: todayISO() };
+    }
+    if (!Array.isArray(obj.sections)) return null;
     return {
       id: "custom_" + Date.now(),
       label: obj.label, emoji: obj.emoji || "💪",
@@ -5538,8 +5561,8 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
                       add({
                         id: Date.now(), type: "workout", workoutId: wk.id,
                         label: wk.label, date: sel || todayISO(),
-                        setsCompleted: wk.sections.reduce((a,s) => a + s.exercises.reduce((b,e) => b + e.sets, 0), 0),
-                        totalSets:     wk.sections.reduce((a,s) => a + s.exercises.reduce((b,e) => b + e.sets, 0), 0),
+                        setsCompleted: (wk.sections || []).reduce((a,s) => a + s.exercises.reduce((b,e) => b + e.sets, 0), 0),
+                        totalSets:     (wk.sections || []).reduce((a,s) => a + s.exercises.reduce((b,e) => b + e.sets, 0), 0),
                         quickLogged: true, note: "Quick-logged",
                       });
                       setWkFilter(null);
@@ -5975,14 +5998,32 @@ function ShareWorkoutSheet({ wk, onClose }) {
               </div>
               <div style={{flex:1}}>
                 <div style={{fontFamily:FONT.display,fontSize:20,color:C.ink,lineHeight:1.1}}>
-                  {wk.label}
+                  {wk.name || wk.label}
                 </div>
                 <div style={{fontSize:11,color:C.inkMuted,marginTop:2}}>
-                  {wk.sections.reduce((a, s) => a + s.exercises.length, 0)} exercises {"\u00B7"} via Cadence
+                  {wk.cardio
+                    ? (() => { const t = cardioTotal(wk.steps, wk.cardio);
+                        return [t.km ? (wk.cardio === "swim" ? Math.round(t.km*1000)+"m" : t.km.toFixed(2)+"km") : null,
+                                t.mins ? Math.round(t.mins)+" min" : null].filter(Boolean).join(" \u00B7 "); })()
+                    : (wk.sections || []).reduce((a, s) => a + s.exercises.length, 0) + " exercises"}
+                  {" \u00B7 via Cadence"}
                 </div>
               </div>
             </div>
-            {wk.sections.map((sec, si) => (
+            {wk.cardio && (wk.steps || []).map((st, si) => {
+              const cfg = cardioStepCfg(st.kind);
+              return (
+                <div key={si} style={{display:"flex",alignItems:"center",gap:10,
+                  padding:"6px 0",borderBottom:"1px solid " + C.lineSoft}}>
+                  <span style={{width:7,height:7,borderRadius:4,background:cfg.col,flexShrink:0}} />
+                  <span style={{fontSize:11,color:C.inkMuted,width:70,flexShrink:0}}>{cfg.label}</span>
+                  <span style={{fontSize:13,color:C.ink,fontWeight:600}}>
+                    {cardioStepText(st, wk.cardio)}
+                  </span>
+                </div>
+              );
+            })}
+            {!wk.cardio && (wk.sections || []).map((sec, si) => (
               <div key={si} style={{marginBottom:13}}>
                 <div style={{fontSize:11,fontWeight:700,color:C.sage,
                   textTransform:"uppercase",letterSpacing:"0.09em",marginBottom:6}}>
@@ -6394,9 +6435,11 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
                 Cadence keeps the plan; your Watch measures the session. Log it here
                 when you are done, or let the next Health import bring it in.
               </div>
+              {/* Two different things, so two buttons (#v4.9.2): one puts the
+                 session on your wrist, the other sends it to a person. */}
               {planWk.cardio === "run" && (
                 <>
-                  <Btn label="Send to Apple Watch" full icon="share"
+                  <Btn label="Send to Apple Watch" full icon="heart"
                     style={{marginBottom:9}}
                     onClick={async () => {
                       haptic(10);
@@ -6419,6 +6462,10 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
                       + (wkSend.skipped ? " " + wkSend.skipped + " step(s) had no time or distance and were left out." : "")}
                 </div>
               )}
+              <Btn label="Share with someone" full icon="share"
+                style={{marginBottom:9}}
+                onClick={() => { const w = planWk; haptic(8);
+                  setPlanWk(null); setWkSend(null); setShareWk(w); }} />
               <Btn label="Log this as done" primary full icon="check"
                 onClick={() => {
                   const w = planWk; setPlanWk(null);
