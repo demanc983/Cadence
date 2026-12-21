@@ -1025,7 +1025,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.13";
+const APP_VERSION = "v4.10.14";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -6941,7 +6941,7 @@ function classifyMuscle(name) {
   if (has("extension")) return "Arms";            // tricep/arm extensions (legs handled above)
   if (has("bench","chest","fly","flye","pullover","dip","push-up","pushup","push up")) return "Chest";
   if (has("press")) return "Chest";               // remaining presses → chest
-  if (has("plank","ab ","abs","core","twist","carry","dead bug","deadbug","bird dog",
+  if (has("plank","ab ","abs","core","twist","carry","carries","farmer","dead bug","deadbug","bird dog",
           "hollow","sit-up","situp","crunch","mountain climber","woodchop","russian",
           "side plank","shoulder tap")) return "Core";
   return "Other";
@@ -6991,6 +6991,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const [rangeId,    setRangeId]    = useState("3m");      // 4w | 3m | 1y | all (#v45)
   const [statTab,    setStatTab]    = useState("overview"); // overview | running | cycling | training | body
   const [showRecords, setShowRecords] = useState(false);
+  const [prOpen, setPrOpen] = useState({});   // which body-part folders are open in Personal Records (#v4.10.14)
   const [showRideRecords, setShowRideRecords] = useState(false);  // #v4.6.5
   const [why, setWhy] = useState(null);                           // #v4.8.0
   const [showYear, setShowYear] = useState(false);                // #v4.8.1
@@ -8298,14 +8299,48 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
             <Ic n="star" sz={13} col={C.gold} />
             Personal Records
           </div>
-          {Object.entries(prs).map(([n, kg]) => (
-            <Card key={n} style={{padding:"11px 15px",marginBottom:6}}>
-              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                <span style={{fontSize:13,color:C.ink}}>{n}</span>
-                <span style={{fontSize:13,fontWeight:700,color:C.gold}}>{kg} kg</span>
-              </div>
-            </Card>
-          ))}
+          {/* Grouped into body-part folders (#v4.10.14), using the same buckets as
+             the Muscle focus chart so the two always agree. Heaviest first. */}
+          {(() => {
+            const groups = {};
+            Object.entries(prs).forEach(([n, kg]) => {
+              const g = classifyMuscle(n);
+              (groups[g] || (groups[g] = [])).push([n, kg]);
+            });
+            return [...MUSCLE_ORDER, "Other"].filter(g => groups[g]).map(g => {
+              const rows = groups[g].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+              const open = !!prOpen[g];
+              const col = MUSCLE_COL[g] || C.inkMuted;
+              return (
+                <Card key={g} style={{padding:0,marginBottom:6,overflow:"hidden"}}>
+                  <button onClick={() => { haptic(6); setPrOpen(o => ({ ...o, [g]: !o[g] })); }}
+                    style={{width:"100%",background:"none",border:"none",cursor:"pointer",
+                      fontFamily:FONT.ui,padding:"12px 15px",display:"flex",alignItems:"center",
+                      gap:10,textAlign:"left"}}>
+                    <span style={{width:9,height:9,borderRadius:5,background:col,flexShrink:0}} />
+                    <span style={{flex:1,minWidth:0}}>
+                      <span style={{display:"block",fontSize:14,fontWeight:600,color:C.ink}}>{g}</span>
+                      <span style={{display:"block",fontSize:11,color:C.inkMuted,marginTop:1}}>
+                        {rows.length} {rows.length === 1 ? "exercise" : "exercises"}
+                        {!open && " \u00B7 top " + rows[0][1] + " kg"}
+                      </span>
+                    </span>
+                    <span style={{transform:"rotate(" + (open ? 180 : 0) + "deg)",transition:"transform 0.22s",
+                      display:"flex"}}>
+                      <Ic n="chevron" sz={14} col={C.inkMuted} />
+                    </span>
+                  </button>
+                  {open && rows.map(([n, kg]) => (
+                    <div key={n} style={{display:"flex",justifyContent:"space-between",alignItems:"center",
+                      gap:10,padding:"10px 15px 10px 34px",borderTop:"1px solid " + C.lineSoft}}>
+                      <span style={{fontSize:13,color:C.ink,minWidth:0}}>{n}</span>
+                      <span style={{fontSize:13,fontWeight:700,color:C.gold,whiteSpace:"nowrap"}}>{kg} kg</span>
+                    </div>
+                  ))}
+                </Card>
+              );
+            });
+          })()}
         </div>
       )}
 
