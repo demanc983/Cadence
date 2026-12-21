@@ -19,7 +19,7 @@ Read this before changing anything. The owner (Christopher) edits and tests
   GitHub Pages deploys `main` on push.
 
 ## How to ship a change
-1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.10.14**).
+1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.11.0**).
 2. Type-check it (e.g. `tsc --noEmit --jsx react-jsx --allowJs` with React types;
    errors like TS2304 "cannot find name" or syntax errors TS1xxx must be zero).
 3. Check no React hook (`useState`/`useEffect`/`useRef`/`usePersist`) runs after
@@ -49,6 +49,11 @@ Read this before changing anything. The owner (Christopher) edits and tests
   are `{t,d,at}`; `splitEfforts()` reads both.
 - `logit_v1_health_archive` — VO2 max / resting HR / weight readings kept and
   re-applied on launch.
+- `logit_v1_profile.distUnit` — `"km"` (default) or `"mi"`. **Display only:**
+  distances, labels, paces and speeds are always stored in km. Show them through
+  `distOut` / `sessDist` / `sessLabel` / `sessPace` / `planDist`, and convert typed
+  figures with `distIn`. Swims stay metric. Cardio steps typed in miles are stored
+  in km with the typed figures kept in `step.mi`.
 - Schema version 6 (migrations in the app).
 
 ## Features worth knowing
@@ -56,7 +61,8 @@ Read this before changing anything. The owner (Christopher) edits and tests
   target of 0 hides its ring; all 0 hides the card); calendar; compact
   4-tile "This month" strip (sessions, run km, strength min, active kcal)
   following the month shown on the calendar. Tab bar slimmed so Home fits
-  one screen (6-row months still scroll slightly).
+  one screen; 6-row months are squeezed to the height of five (`cellH`),
+  empty future weeks first.
 - **Stats:** range picker (4 weeks / 3 months / current year / All) scopes
   everything, including the running and cycling Personal records sheets
   (all-time best shown under a range best when quicker).
@@ -71,17 +77,17 @@ Read this before changing anything. The owner (Christopher) edits and tests
 - **Training stats:** strength Personal Records grouped into body-part folders
   with `classifyMuscle()` — the same rules as the Muscle focus chart.
   `normExercise()` / `stripExTag()` merge near-duplicates and strip superset
-  tags ("2B.", "C2.", "A1 ").
+  tags ("2B.", "C2.", "A1 "). "DB" and "Dumbbell" are one key; a name with no
+  equipment ("Tricep Extensions") is deliberately not assumed to be dumbbells.
+  The exercise progress chart groups the same way.
 - **Train:** Cardio / Strength / Mobility / Other sections, none selected on
   arrival. Running sessions can be built and sent to Apple Watch as a
   `.workout` file (WorkoutKit protobuf; untested on a device).
 
 ## Open offers the owner hasn't decided on
-- Merge "DB"/"Dumbbell" variants (Lateral Raises, Tricep Extensions,
-  DB Row vs Dumbbell Rows / arm).
+- Count plain "Lateral Raises" / "Tricep Extensions" as dumbbell lifts too.
 - Move DB Pullover from Back to Chest.
-- Shorter empty future calendar rows so 6-row months fit without scrolling.
-- km→miles option. Accessibility pass (deferred by the owner).
+- Accessibility pass (deferred by the owner).
 
 ## Rules
 - **Never commit Health exports or anything derived from them**

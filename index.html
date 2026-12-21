@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="04d9413068" />
+  <meta name="cadence-build" content="d8c32ef2da" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -964,6 +964,52 @@ const lbToKg = lb => lb / 2.2046226218;
 const cmToIn = cm => cm / 2.54;
 const inToCm = inch => inch * 2.54;
 const cmToFtIn = cm => { const t = Math.round(cmToIn(cm)); return { ft: Math.floor(t / 12), in: t % 12 }; };
+
+/* Distance unit (#v4.11.0). Everything is STORED in km, min/km and km/h — labels
+   included — and only converted on the way to the screen or out of a text box,
+   so switching back and forth never touches a session. Set from the profile at
+   the top of App's render, the same way applyTheme works.
+   Swims are the exception: they stay in metres and km either way. */
+const KM_PER_MI = 1.609344;
+let DIST_UNIT = "km";
+function setDistUnit(u) { DIST_UNIT = u === "mi" ? "mi" : "km"; }
+const isMi     = () => DIST_UNIT === "mi";
+const paceUnit = () => "/" + DIST_UNIT;
+const speedUnit = () => (isMi() ? "mph" : "km/h");
+const distOut  = km => (isMi() ? km / KM_PER_MI : km);             // km, or km/h -> shown
+const distNum  = km => (isMi() ? +(km / KM_PER_MI).toFixed(2) : km); // tidy figure for one session
+const distIn   = v  => (isMi() ? +(v * KM_PER_MI).toFixed(2) : v);   // typed -> km
+const isSwimName = t => /swim/i.test(t || "");
+// "5.2km" / "3.23mi" for one session
+const sessDist = (s, gap = "") => isSwimName(s.label) ? s.distance + gap + "km"
+  : distNum(s.distance) + gap + DIST_UNIT;
+// Stored labels lead with the distance in km ("5.2km run"); show it in the chosen unit
+function sessLabel(s) {
+  const l = s.label || "";
+  if (!isMi() || isSwimName(l) || (s.type !== "run" && s.type !== "other")) return l;
+  return l.replace(/^(\d+(?:\.\d+)?)\s*km\b/i, (_, n) => distNum(+(s.distance || n)) + "mi");
+}
+// Total for a planned session; swims in metres
+const planDist = (km, disc) => disc === "swim" ? Math.round(km * 1000) + "m"
+  : distOut(km).toFixed(2) + DIST_UNIT;
+const clockOf = secs => { const t = Math.round(secs); return Math.floor(t / 60) + ":" + pad2(t % 60); };
+// Pace string for a session, in the chosen unit, from its stored "m:ss/km"
+function sessPace(s) {
+  const stored = s.pace || (s.distance && s.duration ? calcPace(s.distance, s.duration) : null);
+  if (!stored || !isMi()) return stored;
+  const secs = durToSeconds(s.duration);
+  const perKm = secs && s.distance ? secs / s.distance
+    : durToSeconds(String(stored).replace(/\/km$/, ""));
+  return perKm ? clockOf(perKm * KM_PER_MI) + "/mi" : null;
+}
+// Rewrites the km figures inside an explanatory sentence
+function distText(t) {
+  if (!isMi()) return t;
+  const f = n => (+n / KM_PER_MI).toFixed(1);
+  return t.replace(/(\d+):(\d\d)\/km/g, (_, m, x) => clockOf((+m * 60 + +x) * KM_PER_MI) + "/mi")
+    .replace(/([\d.]+)-([\d.]+)km/g, (_, a, b) => f(a) + "-" + f(b) + "mi")
+    .replace(/([\d.]+)km/g, (_, a) => f(a) + "mi");
+}
 // Map a BMI value to a category label + colour on a red→amber→green→amber→red scale.
 // Healthy range sits in green; moving away in either direction shifts toward amber then red.
 function bmiInfo(bmi) {
@@ -1013,9 +1059,7 @@ function durToSeconds(d) {
 function calcPace(distanceKm, duration) {
   const secs = durToSeconds(duration);
   if (!secs || !distanceKm || distanceKm <= 0) return null;
-  const perKm = secs / distanceKm;
-  const m = Math.floor(perKm / 60), s = Math.round(perKm % 60);
-  return m + ":" + pad2(s) + "/km";
+  return clockOf(secs / distanceKm) + "/km";
 }
 // Estimate calories from MET, body weight (kg) and duration.
 // kcal = MET * 3.5 * kg / 200 * minutes  (standard ACSM approximation)
@@ -1101,7 +1145,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.14";
+const APP_VERSION = "v4.11.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -1755,7 +1799,7 @@ function SessionListSheet({ open, onClose, title, sessions }) {
       if (s.avgHR)         parts.push("HR " + s.avgHR);
       if (s.setsCompleted) parts.push(s.setsCompleted + "/" + s.totalSets + " sets");
     } else if (s.type === "run") {
-      if (s.distance) parts.push(s.distance + " km");
+      if (s.distance) parts.push(sessDist(s, " "));
       if (s.duration) parts.push(fmtMins(s.duration));
       if (s.calories) parts.push(s.calories + " kcal");
       if (s.avgHR)    parts.push("HR " + s.avgHR);
@@ -1799,7 +1843,7 @@ function SessionListSheet({ open, onClose, title, sessions }) {
                 <div style={{display:"flex",alignItems:"center",gap:5}}>
                   <div style={{width:6,height:6,borderRadius:"50%",background:col,flexShrink:0}} />
                   <span style={{fontSize:12,fontWeight:600,color:C.ink,lineHeight:1.2}}>
-                    {s.label}
+                    {sessLabel(s)}
                   </span>
                   {s.fromHealth && (
                     <span style={{fontSize:11,color:C.healthGreen,fontWeight:700}}>H</span>
@@ -1961,7 +2005,7 @@ function SessionCard({ s, onDelete, onEdit, onOpen, isPB, noMargin }) {
               </span>
             )}
           </div>
-          <div style={{fontSize:13,fontWeight:600,color:C.ink}}>{s.label}</div>
+          <div style={{fontSize:13,fontWeight:600,color:C.ink}}>{sessLabel(s)}</div>
           {!s.fromHealth && s.type === "workout" && (
             <div style={{fontSize:11,color:C.inkMuted,marginTop:2}}>
               {s.setsCompleted}/{s.totalSets} sets
@@ -1994,7 +2038,7 @@ function SessionCard({ s, onDelete, onEdit, onOpen, isPB, noMargin }) {
       {isRun && (
         <div style={{display:"flex",gap:8,alignItems:"center"}}>
           {s.distance
-            ? <StatChip icon="run" value={s.distance + "km"} label="Dist" bg={C.sageFog} col={C.sky} />
+            ? <StatChip icon="run" value={sessDist(s)} label="Dist" bg={C.sageFog} col={C.sky} />
             : <StatChip icon="run" value={"—"} label="Dist" bg={C.sageFog} col={C.inkMuted} />}
           {durDisplay
             ? <StatChip icon="timer" value={durDisplay} label="Time" bg={C.sageFog} col={C.sageDark} />
@@ -2042,7 +2086,7 @@ function RunDetailSheet({ s, profile, onClose, onEdit, onDelete }) {
   // Pace (run/walk) or average speed (cycle) from distance + duration
   // Swimming is paced per 100m, not per km — a 2:00/km swim means nothing.
   const pace = (isCycle || isSwim) ? null
-    : (s.pace || (s.distance && s.duration ? calcPace(s.distance, s.duration) : null));
+    : sessPace(s);
   const swimPace = isSwim && s.distance && durToSeconds(s.duration)
     ? (durToSeconds(s.duration) / 60) / (s.distance * 10) : null;
   const speed = isCycle
@@ -2082,7 +2126,7 @@ function RunDetailSheet({ s, profile, onClose, onEdit, onDelete }) {
         </div>
         <div style={{flex:1}}>
           <div style={{fontFamily:FONT.display,fontSize:20,color:C.ink,lineHeight:1.1}}>
-            {s.label}
+            {sessLabel(s)}
           </div>
           <div style={{fontSize:11,color:C.inkMuted,marginTop:2}}>{fmtDate(s.date)}</div>
         </div>
@@ -2090,13 +2134,13 @@ function RunDetailSheet({ s, profile, onClose, onEdit, onDelete }) {
 
       {/* Primary stats */}
       <div style={{display:"flex",gap:8,marginBottom:8}}>
-        {s.distance && <Big label="Distance" value={s.distance + "km"} col={C.sky} />}
+        {s.distance && <Big label="Distance" value={sessDist(s)} col={C.sky} />}
         {durDisplay && <Big label="Moving time" value={durDisplay} col={C.sageDark} />}
-        {pace && <Big label="Avg pace" value={pace.replace("/km","")} sub="/km" col={C.sageDeep} />}
+        {pace && <Big label="Avg pace" value={pace.replace(paceUnit(),"")} sub={paceUnit()} col={C.sageDeep} />}
         {swimPace != null && <Big label="Avg pace"
           value={Math.floor(swimPace) + ":" + pad2(Math.round((swimPace % 1) * 60))}
           sub="/100m" col={C.sageDeep} />}
-        {speed && <Big label="Avg speed" value={speed} sub="km/h" col={C.sageDeep} />}
+        {speed && <Big label="Avg speed" value={isMi() ? (speed / KM_PER_MI).toFixed(1) : speed} sub={speedUnit()} col={C.sageDeep} />}
       </div>
 
       {/* Secondary stats */}
@@ -3056,7 +3100,7 @@ function StravaScanner({ open, onClose, onSave, profile, initialWalk }) {
     const miM = dClean.match(/([0-9]+\.?[0-9]*)\s*mi/i);
     if (kmM) r.distance_km = parseFloat(kmM[1]);
     else if (miM) r.distance_km = +(parseFloat(miM[1]) * 1.60934).toFixed(2);
-    else { const plain = dClean.match(/^([0-9]+\.?[0-9]*)$/); if (plain) r.distance_km = parseFloat(plain[1]); }
+    else { const plain = dClean.match(/^([0-9]+\.?[0-9]*)$/); if (plain) r.distance_km = distIn(parseFloat(plain[1])); }
     const durM = time.match(/(\d{1,3}:\d{2}:\d{2}|\d{1,4}:\d{2})/);
     if (durM) r.duration = durM[1];
     // Pace auto-calculated from distance + moving time
@@ -3197,7 +3241,7 @@ function StravaScanner({ open, onClose, onSave, profile, initialWalk }) {
       </div>
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
         {[
-          {label:"Distance",    ph:"2.61km",  val:fDist, set:v=>{setFDist(v);updateParsed(v,fTime,fCal,fHR,fElev,fDate,isWalk);}},
+          {label:"Distance",    ph:isMi() ? "1.62mi" : "2.61km",  val:fDist, set:v=>{setFDist(v);updateParsed(v,fTime,fCal,fHR,fElev,fDate,isWalk);}},
           {label:"Moving Time", ph:"14:02",   val:fTime, set:v=>{setFTime(v);updateParsed(fDist,v,fCal,fHR,fElev,fDate,isWalk);}},
           {label:"Calories",    ph:"auto",    val:fCal,  set:v=>{setFCal(v); updateParsed(fDist,fTime,v,fHR,fElev,fDate,isWalk);}},
           {label:"Avg HR",      ph:"149",     val:fHR,   set:v=>{setFHR(v);  updateParsed(fDist,fTime,fCal,v,fElev,fDate,isWalk);}},
@@ -3233,7 +3277,7 @@ function StravaScanner({ open, onClose, onSave, profile, initialWalk }) {
             <div style={{flex:1,background:C.sageFog,borderRadius:10,padding:"8px 10px"}}>
               <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
                 letterSpacing:"0.07em",fontWeight:600}}>Pace (auto)</div>
-              <div style={{fontSize:15,fontWeight:700,color:C.sageDark,marginTop:1}}>{parsed.pace}</div>
+              <div style={{fontSize:15,fontWeight:700,color:C.sageDark,marginTop:1}}>{sessPace({pace:parsed.pace,distance:parsed.distance_km,duration:parsed.duration})}</div>
             </div>
           )}
           {parsed.caloriesEstimated && (
@@ -3312,9 +3356,9 @@ function StravaScanner({ open, onClose, onSave, profile, initialWalk }) {
                       <span>{"✓"} Confirm your run</span>
                       <span style={{fontWeight:400,color:C.inkMuted}}>{fmtDate(parsed.date)}</span>
                     </div>
-                    <StatRow icon="run"   label="Distance"  value={parsed.distance_km?parsed.distance_km+" km":null} col={C.sky}/>
+                    <StatRow icon="run"   label="Distance"  value={parsed.distance_km?distNum(parsed.distance_km)+" "+DIST_UNIT:null} col={C.sky}/>
                     <StatRow icon="timer" label="Duration"  value={parsed.duration} col={C.sageDark}/>
-                    <StatRow icon="steps" label="Pace"      value={parsed.pace} col={C.sageDark}/>
+                    <StatRow icon="steps" label="Pace"      value={sessPace({pace:parsed.pace,distance:parsed.distance_km,duration:parsed.duration})} col={C.sageDark}/>
                     <StatRow icon="steps" label="Elevation" value={parsed.elevation_m?parsed.elevation_m+" m":null} col={C.inkSoft}/>
                     <StatRow icon="fire"  label="Calories"  value={parsed.calories?parsed.calories+" kcal":null} col={C.terracotta}/>
                     <StatRow icon="hr"    label="Avg HR"    value={parsed.avg_hr?parsed.avg_hr+" bpm":null} col={C.heartRed}/>
@@ -3357,9 +3401,9 @@ function StravaScanner({ open, onClose, onSave, profile, initialWalk }) {
               {parsed && (
                 <div style={{background:C.sageFog,borderRadius:12,border:"1px solid "+C.sagePale,
                   padding:"6px 14px",marginTop:12,marginBottom:4}}>
-                  <StatRow icon="run"   label="Distance"  value={parsed.distance_km?parsed.distance_km+" km":null} col={C.sky}/>
+                  <StatRow icon="run"   label="Distance"  value={parsed.distance_km?distNum(parsed.distance_km)+" "+DIST_UNIT:null} col={C.sky}/>
                   <StatRow icon="timer" label="Duration"  value={parsed.duration} col={C.sageDark}/>
-                  <StatRow icon="steps" label="Pace"      value={parsed.pace} col={C.sageDark}/>
+                  <StatRow icon="steps" label="Pace"      value={sessPace({pace:parsed.pace,distance:parsed.distance_km,duration:parsed.duration})} col={C.sageDark}/>
                   <StatRow icon="fire"  label="Calories"  value={parsed.calories?parsed.calories+" kcal":null} col={C.terracotta}/>
                   <StatRow icon="hr"    label="Avg HR"    value={parsed.avg_hr?parsed.avg_hr+" bpm":null} col={C.heartRed}/>
                 </div>
@@ -3836,9 +3880,20 @@ function maskClock(v) {
    punctuation or a space; a lone letter or number needs . : or ) — so
    "1-Arm Row" and "T-Bar Row" keep their names. */
 const EX_TAG = /^\s*(?:(?:[a-h]\s?\d{1,2}|\d{1,2}\s?[a-h])(?:\s*[.):\-\u2013]\s*|\s+)|(?:[a-h]|\d{1,2})\s*[.):]\s*)/i;
-function stripExTag(name) { return String(name || "").replace(EX_TAG, ""); }
+function stripExTag(name) {
+  return String(name || "").replace(/^\s*d\.b\.?(?=\s)/i, "DB")   // "D.B. Row" is not tag "D."
+    .replace(EX_TAG, "");
+}
 function normExercise(name) {
   let n = stripExTag(name).toLowerCase();
+  /* "DB", "D.B." and "Dumbbell(s)" are one piece of kit (#v4.11.0). Wherever it
+     sits in the name it moves to the front, so "Dumbbell Rows / arm", "Row (DB)"
+     and "DB Row" share a key. No kit named means no kit assumed: a plain
+     "Tricep Extensions" could be a cable, so it stays its own record. */
+  const DB_WORD = /\b(?:dum+b*[\s-]?bel+s?|d\.?b\.?s?)(?![a-z0-9])/g;
+  const isDb = n.search(DB_WORD) >= 0;
+  if (isDb) n = n.replace(DB_WORD, " ");
+  n = n.replace(/(?:\/|\b(?:per|each)\b)\s*(?:arm|leg|side|hand)\b/g, " ");   // "/ arm"
   n = n.replace(/\([^)]*\)/g, " ");                            // "(out to in)"
   n = n.replace(/[^a-z0-9]+/g, " ").trim();
   n = n.replace(/\b(reps?|secs?|seconds?|mins?|minutes?)\b/g, " ");
@@ -3847,7 +3902,8 @@ function normExercise(name) {
        .map(w => (w.length >= 3 && w.charAt(w.length - 1) === "s"
                   && w.slice(-2) !== "ss") ? w.slice(0, -1) : w)
        .join(" ");
-  return n.trim();
+  n = n.trim();
+  return isDb ? ("db " + n).trim() : n;
 }
 /* Tidy a name for display without rewriting it: the superset tag it was
    typed under and a trailing unit word are bookkeeping, but "(out to in)"
@@ -3869,11 +3925,32 @@ function bestExerciseName(variants) {
 const cardioStepCfg = k => CARDIO_STEP_KINDS.find(x => x.id === k) || CARDIO_STEP_KINDS[1];
 // "6 x 400m @ 4:30" / "20:00 easy" — one readable line per step
 function cardioStepText(st, disc) {
+  const mi = isMi() && disc !== "swim";
   const amount = st.mode === "distance"
-    ? (disc === "swim" ? Math.round((+st.value || 0) * 1000) + "m" : (+st.value || 0) + "km")
+    ? (disc === "swim" ? Math.round((+st.value || 0) * 1000) + "m"
+      : (mi && st.mi && st.mi.value ? +st.mi.value
+        : distNum(st.mi ? +(+st.value || 0).toFixed(2) : +st.value || 0)) + DIST_UNIT)
     : (st.value || "0:00");
   const reps = (+st.reps > 1) ? st.reps + " \u00D7 " : "";
-  return reps + amount + (st.target ? " @ " + st.target : "");
+  let target = st.target || "";
+  if (target && mi) target = (st.mi && st.mi.target) || stepTarget(target, disc, KM_PER_MI);
+  return reps + amount + (target ? " @ " + target
+    + (mi ? (disc === "cycle" ? "mph" : "/mi") : "") : "");
+}
+// A step's target scaled between units: a pace multiplies, a speed divides
+function stepTarget(t, disc, f) {
+  if (disc === "cycle") return +t ? String(+(+t / f).toFixed(1)) : t;
+  const m = String(t).trim().match(/^(\d{1,2}):(\d{2})$/);
+  return m ? clockOf((+m[1] * 60 + +m[2]) * f) : t;
+}
+/* A step typed in miles is stored in km like everything else, with what was
+   typed kept beside it so "1mi @ 8:00" never comes back as 7:59. (#v4.11.0) */
+function stepToKm(st, disc) {
+  if (!isMi() || disc === "swim") return st;
+  const out = { ...st, mi: { value: st.mode === "distance" ? st.value : null, target: st.target || "" } };
+  if (st.mode === "distance") out.value = String(+((+st.value || 0) * KM_PER_MI).toFixed(4));
+  if (st.target) out.target = stepTarget(st.target, disc, 1 / KM_PER_MI);
+  return out;
 }
 function cardioTotal(steps, disc) {
   let km = 0, mins = 0;
@@ -3896,9 +3973,11 @@ function CardioBuilderSheet({ open, onClose, onSaveWorkout, discipline }) {
   const upd = (i, k, v) => setSteps(p => p.map((st, j) => j === i ? { ...st, [k]: v } : st));
   const addStep = (kind) => { haptic(8); setSteps(p => [...p,
     { kind, mode: kind === "work" ? "distance" : "time",
-      value: kind === "work" ? (disc === "swim" ? "0.1" : "0.4") : "2:00", reps:1, target:"" }]); };
+      value: kind === "work" ? dStart : "2:00", reps:1, target:"" }]); };
   const del = i => { haptic(8); setSteps(p => p.filter((_, j) => j !== i)); };
-  const tot = cardioTotal(steps, disc);
+  const tot = cardioTotal(steps.map(st => stepToKm(st, disc)), disc);
+  const dUnit = disc === "swim" ? "km" : DIST_UNIT;
+  const dStart = disc === "swim" ? "0.1" : isMi() ? "0.25" : "0.4";   // 100m, or about 400m
   const discLabel = disc === "cycle" ? "ride" : disc === "swim" ? "swim"
                   : disc === "other" ? "session" : "run";
 
@@ -3937,7 +4016,7 @@ function CardioBuilderSheet({ open, onClose, onSaveWorkout, discipline }) {
             <div style={{display:"flex",gap:7,marginBottom:8}}>
               {[["time","Time"],["distance","Distance"]].map(([m, l]) => (
                 <button key={m} onClick={() => { haptic(6); upd(i,"mode",m);
-                    upd(i,"value", m === "time" ? "2:00" : (disc === "swim" ? "0.1" : "0.4")); }}
+                    upd(i,"value", m === "time" ? "2:00" : dStart); }}
                   style={{flex:1,padding:"8px 0",borderRadius:9,cursor:"pointer",fontFamily:FONT.ui,
                     fontSize:12,fontWeight:600,border:"1px solid " + (st.mode === m ? C.sagePale : C.line),
                     background:st.mode === m ? C.sageFog : C.surface,
@@ -3949,7 +4028,7 @@ function CardioBuilderSheet({ open, onClose, onSaveWorkout, discipline }) {
                 inputMode={st.mode === "time" ? "numeric" : "decimal"}
                 onChange={e => upd(i, "value",
                   st.mode === "time" ? maskClock(e.target.value) : e.target.value)}
-                placeholder={st.mode === "time" ? "MM:SS" : (disc === "swim" ? "0.1" : "0.4")}
+                placeholder={st.mode === "time" ? "MM:SS" : dStart}
                 style={{flex:1,minWidth:0,background:C.surface,border:"1px solid " + C.line,borderRadius:9,
                   padding:"9px 11px",fontSize:13,color:C.ink,fontFamily:FONT.ui,outline:"none"}} />
               <input value={st.reps} onChange={e => upd(i,"reps",e.target.value.replace(/[^0-9]/g,""))}
@@ -3959,14 +4038,14 @@ function CardioBuilderSheet({ open, onClose, onSaveWorkout, discipline }) {
               <input value={st.target} inputMode={disc === "cycle" ? "decimal" : "numeric"}
                 onChange={e => upd(i, "target",
                   disc === "cycle" ? e.target.value : maskClock(e.target.value))}
-                placeholder={disc === "cycle" ? "km/h" : "MM:SS"}
+                placeholder={disc === "cycle" ? speedUnit() : "MM:SS"}
                 style={{width:76,background:C.surface,border:"1px solid " + C.line,borderRadius:9,
                   padding:"9px 11px",fontSize:13,color:C.ink,fontFamily:FONT.ui,outline:"none"}} />
             </div>
             <div style={{fontSize:11,color:C.inkMuted,marginTop:7}}>
-              {st.mode === "time" ? "MM:SS" : (disc === "swim" ? "km (0.1 = 100m)" : "km")}
+              {st.mode === "time" ? "MM:SS" : (disc === "swim" ? "km (0.1 = 100m)" : dUnit)}
               {"  \u00B7  reps  \u00B7  "}
-              {disc === "cycle" ? "target km/h" : "target pace /km"}{" (optional)"}
+              {disc === "cycle" ? "target " + speedUnit() : "target pace /" + dUnit}{" (optional)"}
             </div>
           </Card>
         );
@@ -3984,7 +4063,7 @@ function CardioBuilderSheet({ open, onClose, onSaveWorkout, discipline }) {
 
       {steps.length > 0 && (
         <div style={{fontSize:12,color:C.inkMuted,marginBottom:14,textAlign:"center"}}>
-          {tot.km ? (disc === "swim" ? Math.round(tot.km * 1000) + "m" : tot.km.toFixed(2) + "km") : ""}
+          {tot.km ? planDist(tot.km, disc) : ""}
           {tot.km && tot.mins ? "  \u00B7  " : ""}
           {tot.mins ? Math.round(tot.mins) + " min" : ""}
           {!tot.km && !tot.mins ? "Add a step to get started" : ""}
@@ -3996,7 +4075,7 @@ function CardioBuilderSheet({ open, onClose, onSaveWorkout, discipline }) {
           if (!name.trim() || !steps.length) return;
           onSaveWorkout({ id: "cardio_" + Date.now(), name: name.trim(),
             label: name.trim(),          // everything else in the app reads label
-            group: disc, cardio: disc, steps, created: todayISO() });
+            group: disc, cardio: disc, steps: steps.map(st => stepToKm(st, disc)), created: todayISO() });
           onClose();
         }} />
       {(!name.trim() || !steps.length) && (
@@ -5077,7 +5156,7 @@ function workoutToShareText(wk) {
   if (wk.cardio) {
     const t = cardioTotal(wk.steps, wk.cardio);
     lines.push(title);
-    lines.push([t.km ? (wk.cardio === "swim" ? Math.round(t.km*1000) + "m" : t.km.toFixed(2) + "km") : null,
+    lines.push([t.km ? planDist(t.km, wk.cardio) : null,
                 t.mins ? Math.round(t.mins) + " min" : null,
                 "via Cadence"].filter(Boolean).join(" \u00B7 "));
     lines.push("");
@@ -5453,6 +5532,22 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
   const firstDOW    = (new Date(y, m, 1).getDay() + 6) % 7;
   const isoFor = d => y + "-" + pad2(m + 1) + "-" + pad2(d);
   const todayStr = todayISO();
+  /* Six-row months take the height of five (#v4.11.0), so Home still fits one
+     screen. Weeks wholly ahead of today with nothing logged give up the space
+     first; what is left is shared evenly. Heights are multiples of cell width. */
+  const rowOf = d => Math.floor((firstDOW + d - 1) / 7);
+  const cellH = (() => {
+    const FULL = 1.3, rows = rowOf(daysInMonth) + 1;
+    if (rows < 6) return () => FULL;
+    const spare = Array(rows).fill(true);
+    for (let d = 1; d <= daysInMonth; d++) {
+      if (isoFor(d) <= todayStr || sm[isoFor(d)]) spare[rowOf(d)] = false;
+    }
+    const n = spare.filter(Boolean).length, budget = FULL * 5 - 0.04;   // less one row gap
+    const low  = n ? Math.max(0.7, (budget - FULL * (rows - n)) / n) : 0;
+    const high = n < rows ? (budget - low * n) / (rows - n) : 0;
+    return d => (spare[rowOf(d)] ? low : high);
+  })();
   const firstSessionDate = sessions.length
     ? sessions.reduce((min, s) => (s.date && s.date < min ? s.date : min), "9999")
     : todayStr;
@@ -5469,8 +5564,10 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
     const [f, setF] = useState({name:"", date: sel || todayISO(), duration:"", distance:"", calories:""});
     const upd = (k, v) => setF(p => ({...p, [k]:v}));
     const name = f.name.trim();
+    const swim = isSwimName(name);                     // swims stay metric
+    const km = !+f.distance ? null : swim ? +f.distance : distIn(+f.distance);
     const estCal = (!f.calories && f.duration)
-      ? estimateCalories({ kind: "other", distanceKm: +f.distance || null,
+      ? estimateCalories({ kind: "other", distanceKm: km,
           duration: f.duration, weightKg: profile && profile.weightKg })
       : null;
     const SUGGEST = ["Swim", "Rowing", "Skiing", "Tennis", "Football", "Climbing", "Golf", "Boxing"];
@@ -5493,7 +5590,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
         <Field label="Duration" value={f.duration} onChange={v=>upd("duration",v)}
           placeholder="45:00" />
         <Field label="Distance" type="number" value={f.distance}
-          onChange={v=>upd("distance",v)} placeholder="optional" unit="km" />
+          onChange={v=>upd("distance",v)} placeholder="optional" unit={swim ? "km" : DIST_UNIT} />
         <Field label="Calories" type="number" value={f.calories}
           onChange={v=>upd("calories",v)} placeholder="auto" unit="kcal" />
         {estCal && (
@@ -5511,7 +5608,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
             if (!name || !f.duration) return;
             let cal = +f.calories || 0, calEst = false;
             if (!cal) {
-              const est = estimateCalories({ kind: "other", distanceKm: +f.distance || null,
+              const est = estimateCalories({ kind: "other", distanceKm: km,
                 duration: f.duration, weightKg: profile && profile.weightKg });
               if (est) { cal = est; calEst = true; }
             }
@@ -5525,16 +5622,16 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
             const kind = hit ? hit[1] : null;
             add(kind
               ? { id: Date.now(), type: "run",
-                  label: (f.distance ? (+f.distance).toFixed(2) + "km " : "") + kind,
+                  label: (km ? km.toFixed(2) + "km " : "") + kind,
                   date: f.date, duration: f.duration,
-                  distance: f.distance ? +f.distance : null,
-                  pace: (kind !== "cycle" && f.distance && f.duration)
-                        ? calcPace(+f.distance, f.duration) : null,
+                  distance: km,
+                  pace: (kind !== "cycle" && km && f.duration)
+                        ? calcPace(km, f.duration) : null,
                   calories: cal || null, caloriesEstimated: calEst }
               : { id: Date.now(), type: "other",
-                  label: (f.distance ? (+f.distance).toFixed(2) + "km " : "") + name,
+                  label: (km ? km.toFixed(2) + "km " : "") + name,
                   date: f.date, duration: f.duration,
-                  distance: f.distance ? +f.distance : null,
+                  distance: km,
                   calories: cal || null, caloriesEstimated: calEst });
           }} />
         {(!name || !f.duration) && (
@@ -5553,9 +5650,10 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
     const noun    = isCycle ? "Cycle" : isWalk ? "Walk" : "Run";
     const [f, setF] = useState({date: sel || todayISO(), distance:"", duration:"", calories:""});
     const upd = (k, v) => setF(p => ({...p, [k]:v}));
+    const km = f.distance ? distIn(+f.distance) : 0;
     // Live calorie preview so it's clear they're calculated for you.
     const estCal = (!f.calories && f.distance && f.duration)
-      ? estimateCalories({ kind: verb, distanceKm: +f.distance,
+      ? estimateCalories({ kind: verb, distanceKm: km,
           duration: f.duration, weightKg: profile && profile.weightKg })
       : null;
     return (
@@ -5583,7 +5681,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
         )}
         <Field label="Date" type="date" value={f.date} onChange={v=>upd("date",v)} />
         <Field label="Distance" type="number" value={f.distance}
-          onChange={v=>upd("distance",v)} placeholder={isCycle ? "18.5" : "5.2"} unit="km" />
+          onChange={v=>upd("distance",v)} placeholder={isMi() ? (isCycle ? "11.5" : "3.2") : (isCycle ? "18.5" : "5.2")} unit={DIST_UNIT} />
         <Field label="Duration" value={f.duration} onChange={v=>upd("duration",v)}
           placeholder={isCycle ? "45:00" : "28:30"} />
         <Field label="Calories" type="number" value={f.calories}
@@ -5603,15 +5701,15 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
           let cal = +f.calories || 0;
           let calEst = false;
           if (!cal) {
-            const est = estimateCalories({ kind: verb, distanceKm: +f.distance,
+            const est = estimateCalories({ kind: verb, distanceKm: km,
               duration: f.duration, weightKg: profile && profile.weightKg });
             if (est) { cal = est; calEst = true; }
           }
-          add({id:Date.now(), type:"run", label:f.distance+"km "+verb,
-            date:f.date, distance:+f.distance, duration:f.duration,
-            pace: (!isCycle && f.duration) ? calcPace(+f.distance, f.duration) : null,
+          add({id:Date.now(), type:"run", label:(isMi() ? km : f.distance)+"km "+verb,
+            date:f.date, distance:km, duration:f.duration,
+            pace: (!isCycle && f.duration) ? calcPace(km, f.duration) : null,
             speed: (isCycle && f.duration && durToSeconds(f.duration))
-              ? +(+f.distance / (durToSeconds(f.duration)/3600)).toFixed(1) : null,
+              ? +(km / (durToSeconds(f.duration)/3600)).toFixed(1) : null,
             calories:cal, caloriesEstimated:calEst});
         }} />
       </div>
@@ -5676,14 +5774,19 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
           return (
             <div>
               <div style={{fontSize:13,fontWeight:600,color:C.ink,marginBottom:14}}>
-                {e.label}
+                {sessLabel(e)}
               </div>
               <Field label="Date" type="date" value={e.date}
                 onChange={v => set("date", v)} />
               {isRun && (
                 <div>
-                  <Field label="Distance (km)" type="number" value={e.distance || ""}
-                    onChange={v => set("distance", v === "" ? null : +v)} placeholder="5.2" />
+                  {/* What is typed is held as typed; distance beside it is always km */}
+                  <Field label={"Distance (" + (isSwimName(e.label) ? "km" : DIST_UNIT) + ")"} type="number"
+                    value={e.distTyped != null ? e.distTyped
+                      : !e.distance ? "" : isSwimName(e.label) ? e.distance : distNum(e.distance)}
+                    onChange={v => setEditing(p => ({ ...p, distTyped: v,
+                      distance: v === "" ? null : isSwimName(p.label) ? +v : distIn(+v) }))}
+                    placeholder={isMi() ? "3.2" : "5.2"} />
                   <Field label="Duration" value={e.duration || ""}
                     onChange={v => set("duration", v)} placeholder="28:30" />
                   <Field label="Calories" type="number" value={e.calories || ""}
@@ -5706,8 +5809,19 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
                 <Btn label="Delete" onClick={() => { onDeleteSession(e.id); setEditing(null); }}
                   style={{flex:1}} />
                 <Btn label="Save changes" primary onClick={() => {
-                  if (isRun && e.distance) e.label = e.distance + "km " + (/walk/i.test(e.label) ? "walk" : "run");
-                  onEditSession(e); setEditing(null);
+                  const { distTyped, ...out } = e;
+                  if (isRun && out.distance) {
+                    // A ride or swim keeps its kind — this used to turn both into runs
+                    const kind = IS_CYCLE(out) ? "cycle" : IS_SWIM(out) ? "swim" : IS_WALK(out) ? "walk" : "run";
+                    out.label = out.distance + "km " + kind;
+                    // Pace and speed follow the corrected figures
+                    const was = sessions.find(x => x.id === out.id) || {};
+                    if (was.distance !== out.distance || was.duration !== out.duration) {
+                      out.speed = null;
+                      out.pace = (kind === "run" || kind === "walk") ? calcPace(out.distance, out.duration) : null;
+                    }
+                  }
+                  onEditSession(out); setEditing(null);
                 }} style={{flex:2}} icon="check" />
               </div>
             </div>
@@ -5949,7 +6063,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
             const active      = daySessions.length > 0;
             return (
               <button key={d} onClick={() => setSel(iso)}
-                style={{aspectRatio:"1 / 1.3",borderRadius:7,border:isToday ? "none" : active ? "1px solid " + C.sagePale : "1px solid transparent",
+                style={{aspectRatio:"1 / " + cellH(d),borderRadius:7,border:isToday ? "none" : active ? "1px solid " + C.sagePale : "1px solid transparent",
                   background:isToday ? C.sage : active ? C.sageFog : "transparent",
                   display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",
                   cursor:"pointer",padding:0,fontFamily:FONT.ui}}>
@@ -6031,7 +6145,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
         const tiles = [
           { k:"sessions", label:"Sessions", val:ms.length.toLocaleString("en-GB"), unit:"", col:C.sage,
             icon:<span style={{width:7,height:7,borderRadius:4,background:C.sage,flexShrink:0}} /> },
-          { k:"run", label:"Run", val:runKm >= 100 ? String(Math.round(runKm)) : runKm.toFixed(1), unit:"km", col:ACT.run.col,
+          { k:"run", label:"Run", val:distOut(runKm) >= 100 ? String(Math.round(distOut(runKm))) : distOut(runKm).toFixed(1), unit:DIST_UNIT, col:ACT.run.col,
             icon:<ActIcon kind="run" sz={11} /> },
           { k:"strength", label:"Strength", val:strMin.toLocaleString("en-GB"), unit:"min", col:ACT.strength.col,
             icon:<ActIcon kind="strength" sz={11} /> },
@@ -6170,7 +6284,7 @@ function ShareWorkoutSheet({ wk, onClose }) {
                 <div style={{fontSize:11,color:C.inkMuted,marginTop:2}}>
                   {wk.cardio
                     ? (() => { const t = cardioTotal(wk.steps, wk.cardio);
-                        return [t.km ? (wk.cardio === "swim" ? Math.round(t.km*1000)+"m" : t.km.toFixed(2)+"km") : null,
+                        return [t.km ? planDist(t.km, wk.cardio) : null,
                                 t.mins ? Math.round(t.mins)+" min" : null].filter(Boolean).join(" \u00B7 "); })()
                     : (wk.sections || []).reduce((a, s) => a + s.exercises.length, 0) + " exercises"}
                   {" \u00B7 via Cadence"}
@@ -6397,7 +6511,7 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
                 {wk.cardio ? (() => {
                     const t = cardioTotal(wk.steps, wk.cardio);
                     const dist = t.km
-                      ? (wk.cardio === "swim" ? Math.round(t.km * 1000) + "m" : t.km.toFixed(2) + "km")
+                      ? planDist(t.km, wk.cardio)
                       : null;
                     const time = t.mins ? Math.round(t.mins) + " min" : null;
                     return [dist, time].filter(Boolean).join(" \u00B7 ") || "No steps yet";
@@ -6615,7 +6729,7 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
           return (
             <div>
               <div style={{fontSize:12,color:C.inkMuted,marginTop:-6,marginBottom:14}}>
-                {[t.km ? (planWk.cardio === "swim" ? Math.round(t.km*1000)+"m" : t.km.toFixed(2)+"km") : null,
+                {[t.km ? planDist(t.km, planWk.cardio) : null,
                   t.mins ? Math.round(t.mins) + " min" : null].filter(Boolean).join("  \u00B7  ")}
               </div>
               {(planWk.steps || []).map((st, i) => {
@@ -6927,7 +7041,7 @@ function MonthCompare({ title, kind, thisM, lastM, thisLabel, lastLabel, fmtDur 
     { label: "Activities", a: thisM.count, b: lastM.count,
       fmt: v => String(v), unit: kind === "walk" ? "walks" : kind === "cycle" ? "rides" : "runs" },
     { label: "Distance",   a: thisM.km,    b: lastM.km,
-      fmt: v => v.toFixed(1), unit: "km" },
+      fmt: v => distOut(v).toFixed(1), unit: DIST_UNIT },
     { label: "Time",       a: thisM.min,   b: lastM.min,
       fmt: v => fmtDur(v), unit: "" },
   ];
@@ -7281,16 +7395,17 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   }));
   // What sits under a record: pace, or for a kilometre taken from a longer run, which run.
   const pbSub = x => (x.split
-    ? (x.km > 1 ? fmtPace(x.pace) + "/km \u00B7 " : "") + "in a " + (+x.run.distance).toFixed(1) + "km run"
-    : fmtPace(x.pace) + "/km") + " \u00B7 " + fmtDate(x.run.date);
+    ? (x.km > 1 ? fmtPace(x.pace) + paceUnit() + " \u00B7 " : "") + "in a " + distOut(+x.run.distance).toFixed(1) + DIST_UNIT + " run"
+    : fmtPace(x.pace) + paceUnit()) + " \u00B7 " + fmtDate(x.run.date);
   const fmtClock = mins => {
     if (mins == null) return "-";
     const total = Math.round(mins * 60);
     const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), sec = total % 60;
     return h ? h + ":" + pad2(m) + ":" + pad2(sec) : m + ":" + pad2(sec);
   };
-  const fmtPace = p => {
+  const fmtPace = p => {              // takes min/km, shows the chosen unit
     if (p == null) return "-";
+    if (isMi()) p *= KM_PER_MI;
     let m = Math.floor(p), sec = Math.round((p - m) * 60);
     if (sec === 60) { m += 1; sec = 0; }
     return m + ":" + pad2(sec);
@@ -7328,7 +7443,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
     const s = r.distance / (t / 60);
     return s > 0 && s <= MAX_SPEED ? s : null;
   };
-  const fmtSpeed = s => (s == null ? "-" : s.toFixed(1));
+  const fmtSpeed = s => (s == null ? "-" : distOut(s).toFixed(1));   // takes km/h
   // Best time at a distance, for rides. Same shape as bestAt, speed instead of pace.
   function bestRideAt(rides, b) {
     let best = null;
@@ -7548,11 +7663,22 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           if (v != null && v !== "" && (mx == null || +v > mx)) mx = +v;
         }
         if (mx == null && s.weights && s.weights[gi] != null && s.weights[gi] !== "") mx = +s.weights[gi];
-        if (mx && mx > 0) (map[ex.name] = map[ex.name] || []).push({ date: s.date, weight: mx });
+        if (mx && mx > 0) {
+          // Same grouping as Personal Records, so spellings share one line (#v4.11.0)
+          const key = normExercise(ex.name) || ex.name;
+          const rec = map[key] || (map[key] = { names: [], pts: [] });
+          if (rec.names.indexOf(ex.name) < 0) rec.names.push(ex.name);
+          const last = rec.pts[rec.pts.length - 1];
+          if (last && last.sid === s.id) last.weight = Math.max(last.weight, mx);
+          else rec.pts.push({ date: s.date, weight: mx, sid: s.id });
+        }
       });
     });
-    Object.keys(map).forEach(k => { if (map[k].length < 2) delete map[k]; });
-    return map;
+    const out = {};
+    Object.keys(map).forEach(k => {
+      if (map[k].pts.length >= 2) out[bestExerciseName(map[k].names)] = map[k].pts;
+    });
+    return out;
   })();
   const exerciseNames = Object.keys(exerciseSeries)
     .sort((a, b) => exerciseSeries[b].length - exerciseSeries[a].length);
@@ -7659,10 +7785,10 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               <div style={{width:40,fontFamily:FONT.display,fontSize:15,color:C.sageDark}}>Long</div>
               <div style={{flex:1}}>
                 <div style={{fontFamily:FONT.display,fontSize:17,color:C.ink,lineHeight:1}}>
-                  {far.distance.toFixed(2)} km
+                  {distOut(far.distance).toFixed(2)} {DIST_UNIT}
                 </div>
                 <div style={{fontSize:11,color:C.inkMuted,marginTop:3}}>
-                  {(t ? fmtPace(t / far.distance) + "/km \u00B7 " : "") + fmtDate(far.date)}
+                  {(t ? fmtPace(t / far.distance) + paceUnit() + " \u00B7 " : "") + fmtDate(far.date)}
                 </div>
               </div>
             </div>
@@ -7691,7 +7817,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
             // walks, rides and imported daily-stats rows — so it never squared with
             // the run km beside it. It went; this sheet is about running.
             ["Runs", rRuns.length.toLocaleString("en-GB")],
-            ["Run km", Math.round(rRuns.reduce((a, r) => a + (r.distance || 0), 0)).toLocaleString("en-GB")],
+            ["Run " + DIST_UNIT, Math.round(distOut(rRuns.reduce((a, r) => a + (r.distance || 0), 0))).toLocaleString("en-GB")],
             // These two are measured by the Watch, not worked out from sessions,
             // so an empty row means no export has been imported — say that
             // rather than showing a dash that reads like a broken stat. (#v4.6.6)
@@ -7741,8 +7867,8 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                   {[
                     { v: cur.activeDays, l: "Active days" },
                     { v: cur.sessions,   l: "Sessions" },
-                    { v: cur.runKm.toFixed(0), l: "Km run" },
-                    { v: cur.walkKm.toFixed(0), l: "Km walk" },
+                    { v: distOut(cur.runKm).toFixed(0), l: cap(DIST_UNIT) + " run" },
+                    { v: distOut(cur.walkKm).toFixed(0), l: cap(DIST_UNIT) + " walk" },
                   ].map(item => (
                     <div key={item.l} style={{flex:1}}>
                       <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark,lineHeight:1}}>
@@ -7805,10 +7931,10 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                     </div>
                     <div style={{display:"flex",gap:12,marginTop:4}}>
                       <span style={{fontSize:11,color:C.sky}}>
-                        {"\u25CF"} {y.runKm.toFixed(0)} km run
+                        {"\u25CF"} {distOut(y.runKm).toFixed(0)} {DIST_UNIT} run
                       </span>
                       <span style={{fontSize:11,color:ACT.walk.col}}>
-                        {"\u25CF"} {y.walkKm.toFixed(0)} km walk
+                        {"\u25CF"} {distOut(y.walkKm).toFixed(0)} {DIST_UNIT} walk
                       </span>
                     </div>
                     {/* Session mix for the year, same colours and order every row
@@ -7856,7 +7982,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               </span>
             </div>
             <div style={{fontSize:13,color:C.inkMid,lineHeight:1.65}}>
-              {EXPLAIN[why].body}
+              {distText(EXPLAIN[why].body)}
             </div>
           </div>
         )}
@@ -7879,7 +8005,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                 {b.inRange ? fmtClock(b.inRange.mins) : "-"}
               </div>
               <div style={{fontSize:11,color:C.inkMuted,marginTop:3}}>
-                {b.inRange ? fmtSpeed(b.inRange.speed) + " km/h \u00B7 " + fmtDate(b.inRange.run.date)
+                {b.inRange ? fmtSpeed(b.inRange.speed) + " " + speedUnit() + " \u00B7 " + fmtDate(b.inRange.run.date)
                            : "no full " + b.label + " ride " + (range.days ? "in this range" : "logged yet")}
               </div>
               {range.days && b.allTime && (!b.inRange || b.allTime.mins < b.inRange.mins) && (
@@ -7903,12 +8029,12 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           const big = [];
           if (far) {
             const t = durMin(far.duration), sp = speedOf(far);
-            big.push(["Long", far.distance.toFixed(2) + " km",
-              (sp != null ? fmtSpeed(sp) + " km/h \u00B7 " : "") + fmtDate(far.date)]);
+            big.push(["Long", distOut(far.distance).toFixed(2) + " " + DIST_UNIT,
+              (sp != null ? fmtSpeed(sp) + " " + speedUnit() + " \u00B7 " : "") + fmtDate(far.date)]);
           }
           if (quick) {
-            big.push(["Fast", fmtSpeed(quick.sp) + " km/h",
-              quick.run.distance.toFixed(2) + " km \u00B7 " + fmtDate(quick.run.date)]);
+            big.push(["Fast", fmtSpeed(quick.sp) + " " + speedUnit(),
+              distOut(quick.run.distance).toFixed(2) + " " + DIST_UNIT + " \u00B7 " + fmtDate(quick.run.date)]);
           }
           return big.map(([lab, val, sub]) => (
             <div key={lab} style={{display:"flex",alignItems:"center",gap:12,padding:"11px 0",
@@ -7922,7 +8048,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           ));
         })()}
         <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:12,marginBottom:4}}>
-          Fastest is an average over a whole ride of {MIN_RIDE_KM}km or more — Cadence has no
+          Fastest is an average over a whole ride of {distText(MIN_RIDE_KM + "km")} or more — Cadence has no
           per-kilometre splits, so it can't find your quickest stretch inside a ride,
           and top speed isn't in the data at all.
         </div>
@@ -7931,9 +8057,9 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           const mins = rCycles.reduce((a, r) => a + (durMin(r.duration) || 0), 0);
           const rows = [
             ["Rides", String(rCycles.length)],
-            ["Ride km", km.toFixed(0)],
+            ["Ride " + DIST_UNIT, distOut(km).toFixed(0)],
             ["Total time", fmtDur(mins)],
-            ["Average speed", mins > 0 ? fmtSpeed(km / (mins / 60)) + " km/h" : "-"],
+            ["Average speed", mins > 0 ? fmtSpeed(km / (mins / 60)) + " " + speedUnit() : "-"],
           ];
           return rows.map(([l, v]) => (
             <div key={l} style={{display:"flex",justifyContent:"space-between",
@@ -8074,8 +8200,8 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           {[
             { v: rSessions.length, l: "Sessions" },
             { v: fmtDur(rangeMins), l: "Time" },
-            { v: rangeKm.toFixed(0), l: "Run km" },
-            { v: rangeCycleKm.toFixed(0), l: "Ride km" },
+            { v: distOut(rangeKm).toFixed(0), l: "Run " + DIST_UNIT },
+            { v: distOut(rangeCycleKm).toFixed(0), l: "Ride " + DIST_UNIT },
           ].map(item => (
             <div key={item.l} style={{flex:1}}>
               <div style={{fontFamily:FONT.display,fontSize:20,color:C.sageDark,lineHeight:1}}>
@@ -8107,7 +8233,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               { v: monthSummary.sessions, l: "Sessions" },
               { v: monthSummary.workouts, l: "Workouts" },
               { v: monthSummary.runs,     l: "Runs" },
-              { v: monthSummary.km.toFixed(1), l: "Km" },
+              { v: distOut(monthSummary.km).toFixed(1), l: cap(DIST_UNIT) },
             ].map(item => (
               <div key={item.l} style={{flex:1}}>
                 <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark,lineHeight:1}}>
@@ -8576,7 +8702,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               {b.inRange ? fmtClock(b.inRange.mins) : "-"}
             </div>
             <div style={{fontSize:11,color:C.inkMuted,marginTop:4}}>
-              {b.inRange ? fmtPace(b.inRange.pace) + "/km" : "none in range"}
+              {b.inRange ? fmtPace(b.inRange.pace) + paceUnit() : "none in range"}
             </div>
             {b.allTime && (!b.inRange || b.allTime.mins < b.inRange.mins - 0.01) && (
               <div style={{fontSize:11,color:C.sageLight,marginTop:3}}>
@@ -8608,9 +8734,9 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         <StatCard label="Runs / wk" value={runsPerWk || "-"} icon="chart" col={C.sage}
           sub={range.days ? "in range" : "all time"} />
         <StatCard label="Fastest" value={bestPace || "-"} icon="run" col={C.sky} why="bestPace"
-          sub={bestPace ? "/km, 3km+" : "no runs"} />
-        <StatCard label="Longest" value={longestRun ? longestRun.toFixed(1) : "-"}
-          icon="run" col={C.sky} sub={longestRun ? "km" : null} />
+          sub={bestPace ? paceUnit() + ", " + distText("3km") + "+" : "no runs"} />
+        <StatCard label="Longest" value={longestRun ? distOut(longestRun).toFixed(1) : "-"}
+          icon="run" col={C.sky} sub={longestRun ? DIST_UNIT : null} />
       </div>
 
       {/* Pace trend at the distances actually run. The headline is the range's
@@ -8638,8 +8764,8 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           if (older != null && newer != null) d = newer - older;
         }
         return <Trend series={runs.map(r => ({ date: r.date, v: r.v }))}
-          label={"Avg pace /km \u00b7 " + range.phrase}
-          note={runs.length + " runs of 3km+" + (d == null ? "" : " \u00b7 newer half vs older")}
+          label={"Avg pace " + paceUnit() + " \u00b7 " + range.phrase}
+          note={runs.length + " runs of " + distText("3km") + "+" + (d == null ? "" : " \u00b7 newer half vs older")}
           col={C.sageDark} decimals={2} lowerBetter
           value={avg} deltaValue={d == null ? 0 : d} fmt={fmtPace}
           onWhy={() => { haptic(8); setWhy("pace"); }} />;
@@ -8716,7 +8842,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               {b.inRange ? fmtClock(b.inRange.mins) : "-"}
             </div>
             <div style={{fontSize:11,color:C.inkMuted,marginTop:4}}>
-              {b.inRange ? fmtSpeed(b.inRange.speed) + " km/h" : "none in range"}
+              {b.inRange ? fmtSpeed(b.inRange.speed) + " " + speedUnit() : "none in range"}
             </div>
             {b.allTime && (!b.inRange || b.allTime.mins < b.inRange.mins - 0.01) && (
               <div style={{fontSize:11,color:C.sageLight,marginTop:3}}>
@@ -8750,9 +8876,9 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           sub={range.days ? "in range" : "all time"} />
         <StatCard label="Fastest" value={bestSpeedObj ? fmtSpeed(bestSpeedObj.speed) : "-"} why="speed"
           icon="cycle" col={ACT.cycle.col}
-          sub={bestSpeedObj ? "km/h, " + MIN_RIDE_KM + "km+" : "no rides"} />
-        <StatCard label="Longest" value={longestRide ? longestRide.toFixed(1) : "-"}
-          icon="cycle" col={ACT.cycle.col} sub={longestRide ? "km" : null} />
+          sub={bestSpeedObj ? speedUnit() + ", " + distText(MIN_RIDE_KM + "km") + "+" : "no rides"} />
+        <StatCard label="Longest" value={longestRide ? distOut(longestRide).toFixed(1) : "-"}
+          icon="cycle" col={ACT.cycle.col} sub={longestRide ? DIST_UNIT : null} />
       </div>
 
       {/* Speed over the range. Higher is better here, so no lowerBetter. */}
@@ -8773,8 +8899,8 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           if (older != null && newer != null) d = newer - older;
         }
         return <Trend series={rides.map(r => ({ date: r.date, v: r.v }))}
-          label={"Avg speed km/h \u00b7 " + range.phrase}
-          note={rides.length + " rides of 2km+" + (d == null ? "" : " \u00b7 newer half vs older")}
+          label={"Avg speed " + speedUnit() + " \u00b7 " + range.phrase}
+          note={rides.length + " rides of " + distText("2km") + "+" + (d == null ? "" : " \u00b7 newer half vs older")}
           col={ACT.cycle.col} decimals={1}
           value={spOf(rides)} deltaValue={d == null ? 0 : d} fmt={fmtSpeed}
           onWhy={() => { haptic(8); setWhy("speed"); }} />;
@@ -10225,6 +10351,29 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
         </div>
       </SettingsRow>
 
+      {/* Distance is its own choice (#v4.11.0): plenty of people weigh in kg and run in miles */}
+      <SettingsRow label="Distance">
+        <div style={{display:"flex",gap:6,background:C.surfaceAlt,borderRadius:11,padding:4}}>
+          {[["km","Kilometres"],["mi","Miles"]].map(([u, lbl]) => {
+            const on = (profile.distUnit === "mi" ? "mi" : "km") === u;
+            return (
+              <button key={u} onClick={() => { haptic(8); set("distUnit", u); }} aria-pressed={on}
+                style={{flex:1,padding:"8px 0",border:"none",cursor:"pointer",borderRadius:8,
+                  fontFamily:FONT.ui,fontSize:12,fontWeight:600,
+                  background:on ? C.surface : "transparent",
+                  color:on ? C.ink : C.inkMuted,
+                  boxShadow:on ? "0 1px 4px " + C.shadow : "none"}}>
+                {lbl}
+              </button>
+            );
+          })}
+        </div>
+        <div style={{fontSize:11,color:C.inkMuted,marginTop:6,lineHeight:1.4}}>
+          Changes distances, pace and speed everywhere. Swims stay metric, and
+          records keep their race distances (5K, 10K, half).
+        </div>
+      </SettingsRow>
+
       {/* Weight */}
       <SettingsRow label={"Weight (" + (units === "metric" ? "kg" : "lb") + ")"}>
         <ProfileInput seedKey={"weight-" + units + "-" + (wKg == null ? "" : wKg.toFixed(2))} type="number" width={140}
@@ -11165,6 +11314,7 @@ function App() {
 
   // Apply theme synchronously before paint so colours are correct on first render
   applyTheme(isDark, scheme);
+  setDistUnit(profile.distUnit);      // km | mi (#v4.11.0)
   useEffect(() => { applyTheme(isDark, scheme); forceRender(n => n + 1); }, [isDark, scheme]);
 
   // Offline support (#4): register the service worker once. After the first
