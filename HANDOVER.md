@@ -1,0 +1,91 @@
+# Cadence — handover for a new working session
+
+Read this before changing anything. The owner (Christopher) edits and tests
+**only on an iPhone**, with Cadence installed as a Home Screen web app.
+
+## What lives where
+- `fitness_app.tsx` — **source of truth.** One React component (`App`).
+- `index.html` — the deployed app: a standalone file with the TSX inside a
+  `<script type="text/babel">` block, compiled in the browser by
+  `@babel/standalone@7.26.4` (pinned — keep it). Also holds the boot screen,
+  a global error handler and a `cadence-build` id.
+- `tools/build.py` — rebuilds index.html from the TSX:
+  `python3 tools/build.py fitness_app.tsx index.html index.html`
+  It checks 5/5 script tags, the Babel pin, the error handler and that no
+  `export default` leaked.
+- `sw.js` (cache name `cadence-v3`), `manifest.json`, icons — change only when
+  caching or icons change.
+- Live at https://demanc983.github.io/Cadence/ (capital C; path is case-sensitive).
+  GitHub Pages deploys `main` on push.
+
+## How to ship a change
+1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.10.14**).
+2. Type-check it (e.g. `tsc --noEmit --jsx react-jsx --allowJs` with React types;
+   errors like TS2304 "cannot find name" or syntax errors TS1xxx must be zero).
+3. Check no React hook (`useState`/`useEffect`/`useRef`/`usePersist`) runs after
+   an early `return` in any component — that has caused white screens before.
+4. Render the screens you touched in light and dark mode to check they don't
+   crash (e.g. server-render with React 19, or Playwright on index.html).
+   Seed with real data from the owner's backup .json if he attaches one.
+5. Rebuild index.html with `tools/build.py`, commit both files, push, and confirm
+   the Pages deployment reaches `success`.
+6. Give the owner the updated `index.html` and `fitness_app.tsx` (and `sw.js`
+   only if it changed). To pick up a new version he closes the app fully and reopens it.
+
+## Data model (localStorage, all keys `logit_v1_*`)
+- `logit_v1_sessions` — every session. Runs, walks, rides and swims are all
+  `type:"run"`, told apart by label (predicates `IS_RUN`, `IS_WALK`, `IS_CYCLE`,
+  `IS_SWIM`; `actCfg(s)` gives the display type). `type:"other"` = hand-logged
+  other sports. **`type:"stats"` rows are imported daily figures, not
+  activities — exclude them from any session count.** Imported Health workouts
+  carry `startTime`, `distance` (km), `duration` "mm:ss", `calories`.
+  Strength sessions from Train carry `durationSecs`.
+- `logit_v1_custom_wk` — workouts the owner built. Cardio ones have `cardio`
+  and `steps[]` instead of `sections[]` — code reading `wk.sections` must
+  guard for that (it caused white screens twice).
+- `logit_v1_km_splits` — fastest 1K/5K/10K inside each GPS run, keyed by
+  `startKey(startTime)` (epoch seconds): `{ "1k":{t,d,at}, "5k":…, "10k":… }`
+  (`t` seconds, `d` net height change m, `at` start km). Old 1K-only entries
+  are `{t,d,at}`; `splitEfforts()` reads both.
+- `logit_v1_health_archive` — VO2 max / resting HR / weight readings kept and
+  re-applied on launch.
+- Schema version 6 (migrations in the app).
+
+## Features worth knowing
+- **Home:** bare logo + one-line right-aligned greeting; weekly goal rings (a
+  target of 0 hides its ring; all 0 hides the card); calendar; compact
+  4-tile "This month" strip (sessions, run km, strength min, active kcal)
+  following the month shown on the calendar. Tab bar slimmed so Home fits
+  one screen (6-row months still scroll slightly).
+- **Stats:** range picker (4 weeks / 3 months / current year / All) scopes
+  everything, including the running and cycling Personal records sheets
+  (all-time best shown under a range best when quicker).
+- **Health import (Settings):** accepts `export.zip` (preferred) or
+  `export.xml`. The zip is read via its central directory with
+  `File.slice` + `DecompressionStream("deflate-raw")`; export.xml (~3.4 GB
+  unzipped) is streamed. Each run's GPS track (`workout-routes/*.gpx`) gives
+  the fastest 1K/5K/10K: track scaled to the Watch distance (within 5%),
+  recording gaps >10s treated as pauses (no time, no distance), stretches
+  losing more than 5m height per km ignored. Validated against the owner's
+  real export and Strava (Strava reads slower because it counts paused time).
+- **Training stats:** strength Personal Records grouped into body-part folders
+  with `classifyMuscle()` — the same rules as the Muscle focus chart.
+  `normExercise()` / `stripExTag()` merge near-duplicates and strip superset
+  tags ("2B.", "C2.", "A1 ").
+- **Train:** Cardio / Strength / Mobility / Other sections, none selected on
+  arrival. Running sessions can be built and sent to Apple Watch as a
+  `.workout` file (WorkoutKit protobuf; untested on a device).
+
+## Open offers the owner hasn't decided on
+- Merge "DB"/"Dumbbell" variants (Lateral Raises, Tricep Extensions,
+  DB Row vs Dumbbell Rows / arm).
+- Move DB Pullover from Back to Chest.
+- Shorter empty future calendar rows so 6-row months fit without scrolling.
+- km→miles option. Accessibility pass (deferred by the owner).
+
+## Rules
+- **Never commit Health exports or anything derived from them**
+  (export.zip, export.xml, cadence-health.xml, cadence-measurements.xml,
+  backups). This repo is public.
+- Before building something, flag any limitation that stops it working as
+  asked and check with the owner first.
