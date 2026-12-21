@@ -19,7 +19,7 @@ Read this before changing anything. The owner (Christopher) edits and tests
   GitHub Pages deploys `main` on push.
 
 ## How to ship a change
-1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.11.0**).
+1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.12.0**).
 2. Type-check it (e.g. `tsc --noEmit --jsx react-jsx --allowJs` with React types;
    errors like TS2304 "cannot find name" or syntax errors TS1xxx must be zero).
 3. Check no React hook (`useState`/`useEffect`/`useRef`/`usePersist`) runs after
@@ -40,6 +40,10 @@ Read this before changing anything. The owner (Christopher) edits and tests
   activities — exclude them from any session count.** Imported Health workouts
   carry `startTime`, `distance` (km), `duration` "mm:ss", `calories`.
   Strength sessions from Train carry `durationSecs`.
+  **Every logged workout carries its own exercise list, `ex`:**
+  `[{g,n,s,r,w}]` = key used by `weights`/`reps`, name, sets, reps, planned kg.
+  Read it with `sessionExercises(s, wks)`; never look names up by position in the
+  current workout, which is what mislabelled lifts before v4.12.0.
 - `logit_v1_custom_wk` — workouts the owner built. Cardio ones have `cardio`
   and `steps[]` instead of `sections[]` — code reading `wk.sections` must
   guard for that (it caused white screens twice).
@@ -54,7 +58,14 @@ Read this before changing anything. The owner (Christopher) edits and tests
   `distOut` / `sessDist` / `sessLabel` / `sessPace` / `planDist`, and convert typed
   figures with `distIn`. Swims stay metric. Cardio steps typed in miles are stored
   in km with the typed figures kept in `step.mi`.
-- Schema version 6 (migrations in the app).
+- `logit_v1_live` — a workout in progress (`readLive`/`clearLive`); left out of backups.
+- `logit_v1_backup` — `{since, at, snooze}` for the monthly backup reminder.
+- Write through `storeJSON()`: it records failed writes in `UNSAVED`, which drives
+  the "couldn't be saved" notice and is folded into backups.
+- Schema version 7 (migrations in the app). 7 added `ex` to past sessions, using
+  stored records and set counts to work out which version of a workout each one
+  was logged against (`labelPastWorkouts`). `runMigrations()` is called just above
+  `App`, so migrations can use any const in the file.
 
 ## Features worth knowing
 - **Home:** bare logo + one-line right-aligned greeting; weekly goal rings (a
@@ -78,16 +89,22 @@ Read this before changing anything. The owner (Christopher) edits and tests
   with `classifyMuscle()` — the same rules as the Muscle focus chart.
   `normExercise()` / `stripExTag()` merge near-duplicates and strip superset
   tags ("2B.", "C2.", "A1 "). "DB" and "Dumbbell" are one key; a name with no
-  equipment ("Tricep Extensions") is deliberately not assumed to be dumbbells.
+  equipment ("Tricep Extensions") is deliberately not assumed to be dumbbells
+  (owner confirmed: keep separate).
   The exercise progress chart groups the same way.
+- **Live workout:** saved as it goes and offered back via the notice above the tab
+  bar. A set ticked at the weight showing is logged at that weight. "Try Xkg"
+  appears when every prescribed set hit the top of the rep range last time;
+  a suggested weight on an unticked set is not logged.
+- **5K and 10K progress** (Stats, Running): best per month vs target, same rules
+  as the records.
 - **Train:** Cardio / Strength / Mobility / Other sections, none selected on
   arrival. Running sessions can be built and sent to Apple Watch as a
   `.workout` file (WorkoutKit protobuf; untested on a device).
 
 ## Open offers the owner hasn't decided on
-- Count plain "Lateral Raises" / "Tricep Extensions" as dumbbell lifts too.
 - Move DB Pullover from Back to Chest.
-- Accessibility pass (deferred by the owner).
+- Accessibility pass (deferred by the owner; dark-mode button contrast belongs here).
 
 ## Rules
 - **Never commit Health exports or anything derived from them**

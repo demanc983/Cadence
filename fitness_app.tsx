@@ -1014,6 +1014,17 @@ function estimateCalories({ kind, distanceKm, duration, weightKg }) {
   return Math.round(met * 3.5 * weightKg / 200 * minutes);
 }
 
+/* Every write goes through here (#v4.12.0). A failed one (storage full, or
+   blocked) used to vanish into an empty catch; now the value is held in UNSAVED,
+   so a backup still contains it, and the app is told so it can say so. */
+const UNSAVED = {};
+function storeJSON(key, val) {
+  let ok = true;
+  try { localStorage.setItem(key, JSON.stringify(val)); delete UNSAVED[key]; }
+  catch (e) { ok = false; UNSAVED[key] = val; }
+  try { window.dispatchEvent(new Event("cadence-save")); } catch (e) {}
+  return ok;
+}
 function usePersist(key, init) {
   // Loads from artifact persistent storage (survives app updates),
   // falling back to localStorage; saves to both. Merges by id on load
@@ -1047,7 +1058,7 @@ function usePersist(key, init) {
   }, [key]);
   useEffect(() => {
     if (!ready.current) return;
-    try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+    storeJSON(key, val);
     (async () => {
       try {
         if (window.storage && window.storage.set) {
@@ -1069,7 +1080,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.11.0";
+const APP_VERSION = "v4.12.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -1104,10 +1115,21 @@ function useDevice() {
   return d;
 }
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 const SCHEMA_KEY = "logit_v1_schema";
 // MIGRATIONS[n] upgrades localStorage from shape (n-1) -> n. Add as needed.
 const MIGRATIONS = {
+  /* 7 — write the exercise names into every logged workout (#v4.12.0).
+     Weights are keyed by an exercise's position, and names used to be looked up
+     in the workout as it is NOW, so inserting an exercise re-labelled every
+     older lift below it. See labelPastWorkouts. */
+  7: (ls) => {
+    const list = JSON.parse(ls.getItem("logit_v1_sessions") || "[]");
+    if (!Array.isArray(list) || !list.length) return;
+    const custom = JSON.parse(ls.getItem("logit_v1_custom_wk") || "{}") || {};
+    const out = labelPastWorkouts(list, custom);
+    if (out !== list) ls.setItem("logit_v1_sessions", JSON.stringify(out));
+  },
   /* 6 — cardio sessions saved by v4.9.0/v4.9.1 have a name but no label
      (#v4.9.5). The rest of the app reads label, so those rows rendered with
      no title at all. Copy name across; nothing else touches them. */
@@ -1195,8 +1217,8 @@ function runMigrations() {
     localStorage.setItem(SCHEMA_KEY, String(SCHEMA_VERSION));
   } catch (e) { /* private mode / no storage — ignore */ }
 }
-// Run once at load, before any usePersist initializer reads storage.
-runMigrations();
+// Called just above App: once at load, before any usePersist initializer reads
+// storage, but after every const the migrations lean on exists.
 
 /* ============================================================
    FULL BACKUP & RESTORE  (#3)
@@ -1205,22 +1227,25 @@ runMigrations();
    clearing Safari "Website Data" wipes localStorage, so a file
    backup is the only thing that survives that.
 ============================================================ */
-function collectBackup() {
+function collectBackup(extra) {
   const data = {};
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
       if (k && k.indexOf("logit_v1_") === 0) {
+        if (k === LIVE_KEY) continue;                 // a half-done workout belongs to this phone
         const raw = localStorage.getItem(k);
         try { data[k] = JSON.parse(raw); } catch (e) { data[k] = raw; }
       }
     }
   } catch (e) {}
+  Object.assign(data, UNSAVED, extra || {});          // include anything storage refused
+  delete data[LIVE_KEY];
   return { app: "cadence", schema: SCHEMA_VERSION, exportedAt: new Date().toISOString(), data };
 }
-function downloadBackup() {
+function downloadBackup(extra) {
   haptic(10);
-  const payload = JSON.stringify(collectBackup(), null, 1);
+  const payload = JSON.stringify(collectBackup(extra), null, 1);
   const stamp = new Date().toISOString().slice(0, 10);
   const blob = new Blob([payload], { type: "application/json" });
   const url = URL.createObjectURL(blob);
@@ -1244,8 +1269,112 @@ async function applyRestore(obj) {
   return keys.length;
 }
 
-function useStopwatch(running) {
-  const [elapsed, setElapsed] = useState(0);
+/* ── WORKOUT IN PROGRESS (#v4.12.0) ─────────────────────────────────────────
+   iOS drops a backgrounded web app without warning, which used to take every
+   ticked set with it. The live screen is written here as it changes, along with
+   the workout as it stood, so it can be picked up where it was left. */
+const LIVE_KEY = "logit_v1_live";
+function readLive() {
+  try {
+    const d = JSON.parse(localStorage.getItem(LIVE_KEY) || "null");
+    return d && d.wk && Array.isArray(d.wk.sections) && d.state ? d : null;
+  } catch (e) { return null; }
+}
+function clearLive() {
+  delete UNSAVED[LIVE_KEY];
+  try { localStorage.removeItem(LIVE_KEY); } catch (e) {}
+}
+
+/* ── WHAT WAS ACTUALLY LIFTED (#v4.12.0) ────────────────────────────────────
+   Each logged workout carries its own exercise list, `ex`:
+     [{ g: position key used by weights/reps, n: name, s: sets, r: reps, w: planned kg }]
+   so editing, reordering or deleting the workout later can't change its history. */
+const planExercises = wk => {
+  let g = 0;
+  return ((wk && wk.sections) || []).flatMap(sec => (sec.exercises || []).map(e =>
+    ({ g: g++, n: e.name, s: e.sets || 1, r: e.reps != null ? e.reps : "-", w: e.weight != null ? +e.weight : null })));
+};
+// A plan as one session performed it: extra sets, and exercises added on the day
+function performedFrom(plan, s) {
+  const extra = s.setsAdded || {};
+  const live = (s.addedExercises || []).map(a =>
+    ({ g: a.gi, n: a.name, s: a.sets || 1, r: a.reps != null ? a.reps : "-", w: a.weight != null ? +a.weight : null }));
+  return [...plan, ...live].map(e => extra[e.g] ? { ...e, s: Math.max(1, e.s + extra[e.g]) } : e);
+}
+function sessionExercises(s, wks) {
+  if (Array.isArray(s.ex)) return s.ex;
+  const wk = wks && wks[s.workoutId];
+  return wk && wk.sections ? performedFrom(planExercises(wk), s) : [];
+}
+function stampExercises(s, wks) {
+  if (!s || s.type !== "workout" || s.ex) return s;
+  const ex = sessionExercises(s, wks);
+  return ex.length ? { ...s, ex } : s;
+}
+/* Could `plan` be what this session was logged against? null if not; otherwise
+   how many sets are unaccounted for (0 = exact). Two things were stored at the
+   time and can't have shifted: records, by name, and the total number of sets. */
+function planFit(plan, s) {
+  const top = {};
+  for (const [k, v] of Object.entries(s.weights || {})) {
+    if (v == null || v === "") continue;
+    const g = +String(k).split("-")[0];
+    if (g < 10000 && g >= plan.length) return null;
+    top[g] = Math.max(top[g] != null ? top[g] : -Infinity, +v);
+  }
+  const done = performedFrom(plan, s);
+  const names = {};
+  done.forEach(e => { names[e.g] = normExercise(e.n); });
+  for (const [n, kg] of Object.entries(s.pbs || {})) {
+    if (!Object.keys(top).some(g => top[g] === +kg && names[g] === normExercise(n))) return null;
+  }
+  const slack = done.reduce((a, e) => a + e.s, 0) - (s.totalSets || 0);
+  return slack < 0 ? null : slack;       // sets can be dropped on the day, never conjured
+}
+/* Name the exercises in sessions logged before v4.12.0. Normally that is the
+   workout as it stands. Where the evidence rules that out, look for the version
+   it came from: the current list without one or two later additions, or the
+   built-in it replaced. An exercise that used to be added by hand on the day is
+   the likeliest later addition. */
+function labelPastWorkouts(list, custom) {
+  const byWk = {};
+  list.forEach(s => {
+    if (s && s.type === "workout" && s.workoutId && !s.ex) (byWk[s.workoutId] = byWk[s.workoutId] || []).push(s);
+  });
+  const label = new Map();
+  Object.keys(byWk).forEach(id => {
+    const now = planExercises(custom[id] || WORKOUTS[id]);
+    if (!now.length) return;
+    const without = drop => now.filter((_, i) => !drop.includes(i)).map((e, i) => ({ ...e, g: i }));
+    const odd = byWk[id].filter(s => planFit(now, s) == null);
+    const plans = [now];
+    if (odd.length) {
+      let best = null;
+      const consider = drop => {
+        const p = without(drop), fits = odd.map(s => planFit(p, s));
+        const score = [
+          fits.filter(f => f != null).length,
+          odd.reduce((a, s) => a + drop.filter(i => (s.addedExercises || [])
+            .some(x => normExercise(x.name) === normExercise(now[i].n))).length, 0),
+          -fits.reduce((a, f) => a + (f || 0), 0), -drop.length];
+        const d = best ? score.map((v, i) => v - best.score[i]).find(v => v !== 0) || 0 : 1;
+        if (score[0] > 0 && d > 0) best = { p, score };
+      };
+      now.forEach((_, i) => { consider([i]); for (let j = i + 1; j < now.length; j++) consider([i, j]); });
+      if (best) plans.push(best.p);
+      if (custom[id] && WORKOUTS[id]) plans.push(planExercises(WORKOUTS[id]));
+    }
+    byWk[id].forEach(s => {
+      let pick = now, least = Infinity;
+      plans.forEach(p => { const f = planFit(p, s); if (f != null && f < least) { least = f; pick = p; } });
+      label.set(s, performedFrom(pick, s));
+    });
+  });
+  return label.size ? list.map(s => label.has(s) ? { ...s, ex: label.get(s) } : s) : list;
+}
+
+function useStopwatch(running, from) {
+  const [elapsed, setElapsed] = useState(from || 0);
   const ref = useRef(null);
   useEffect(() => {
     if (running) ref.current = setInterval(() => setElapsed(e => e + 1), 1000);
@@ -2339,19 +2468,22 @@ function ExercisePickerSheet({ open, onClose, onPick }) {
   );
 }
 
-function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew }) {
-  const w = wks[workoutId];
-  const [removed, setRemoved] = useState({});   // gi -> true: removed for this session
-  const [setsAdd, setSetsAdd] = useState({});   // gi -> extra sets added live (#live)
-  const [addedEx, setAddedEx] = useState([]);   // exercises added live: {gi, si, name, sets, reps, weight, rest}
+function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew, live }) {
+  // The workout is fixed for the session: as it stood when a resumed one was started
+  const [w] = useState(() => (live && live.wk) || wks[workoutId]);
+  const L = (live && live.state) || {};
+  const [startedOn] = useState(() => (live && live.date) || todayISO());
+  const [removed, setRemoved] = useState(L.removed || {});   // gi -> true: removed for this session
+  const [setsAdd, setSetsAdd] = useState(L.setsAdd || {});   // gi -> extra sets added live (#live)
+  const [addedEx, setAddedEx] = useState(L.addedEx || []);   // exercises added live: {gi, si, name, sets, reps, weight, rest}
   const [picker,  setPicker]  = useState(null); // section index to add an exercise to, or null
-  const [orderOv, setOrderOv] = useState({});   // si -> [gi,…] live reorder override (#reorder)
-  const [secOv,   setSecOv]   = useState({});   // gi -> section index, when moved between blocks
-  const [secOrder, setSecOrder] = useState(null); // display order of sections (original indices)
+  const [orderOv, setOrderOv] = useState(L.orderOv || {});   // si -> [gi,…] live reorder override (#reorder)
+  const [secOv,   setSecOv]   = useState(L.secOv || {});   // gi -> section index, when moved between blocks
+  const [secOrder, setSecOrder] = useState(L.secOrder || null); // display order of sections (original indices)
   const [saveAs,  setSaveAs]  = useState(false);// "save as new workout" sheet open
   const [newName, setNewName] = useState("");
   const [savedAs, setSavedAs] = useState(false);
-  const addGi = useRef(10000);                  // unique gi source for live-added exercises
+  const addGi = useRef(Math.max(9999, ...(L.addedEx || []).map(a => a.gi)) + 1);                  // unique gi source for live-added exercises
   const removeExercise = (gi) => { haptic(14); setRemoved(r => ({ ...r, [gi]: true })); };
   // Effective set count: prescribed + live adjustment, never below 1.
   const exSets = (ex) => Math.max(1, (ex.sets || 1) + (setsAdd[ex.gi] || 0));
@@ -2476,42 +2608,51 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
   const allEx    = sections.flatMap(s => s.exercises).filter(e => !removed[e.gi]);
   const totalSets = allEx.reduce((a, e) => a + exSets(e), 0);
 
-  // ── Progressive overload: last logged weight per exercise (by name) ──
-  const lastWeights = (() => {
+  // ── Progressive overload: what each exercise was last lifted at in this workout ──
+  const lastLifts = (() => {
     const map = {};
-    const past = (history || [])
+    (history || [])
       .filter(s => s.type === "workout" && s.workoutId === workoutId && s.weights)
-      .sort((a, b) => (a.date < b.date ? 1 : -1)); // newest first
-    // Build gi->name for this workout so we can translate stored gi weights to names
-    const giName = {}; allEx.forEach(ex => { giName[ex.gi] = ex.name; });
-    past.forEach(sess => {
-      // Weights may be keyed per-exercise (old: "gi") or per-set (new: "gi-si").
-      // Take the heaviest set per exercise in this session; newest session wins.
-      const perName = {};
-      Object.entries(sess.weights || {}).forEach(([k, val]) => {
-        if (val == null || val === "") return;
-        const gi = String(k).split("-")[0];
-        const name = giName[gi];
-        if (!name) return;
-        perName[name] = Math.max(perName[name] != null ? perName[name] : -Infinity, +val);
+      .sort((a, b) => (a.date < b.date ? 1 : -1))      // newest first; the newest wins
+      .forEach(sess => {
+        const here = {};
+        sessionExercises(sess, wks).forEach(e => {
+          const sets = Array.from({ length: e.s }, (_, i) => {
+            const v = sess.weights[e.g + "-" + i], r = sess.reps && sess.reps[e.g + "-" + i];
+            return { kg: v != null && v !== "" ? +v : null, reps: r != null && r !== "" ? +r : null };
+          });
+          const old = sess.weights[e.g];                // pre-per-set logs: one weight for the lot
+          const kgs = sets.map(x => x.kg).concat(old != null && old !== "" ? +old : null).filter(v => v != null);
+          if (!kgs.length) return;
+          const key = normExercise(e.n), kg = Math.max(...kgs);
+          if (!here[key] || kg > here[key].weight) here[key] = { weight: kg, date: sess.date, sets };
+        });
+        Object.keys(here).forEach(k => { if (!map[k]) map[k] = here[k]; });
       });
-      Object.entries(perName).forEach(([name, wt]) => {
-        if (map[name] === undefined) map[name] = { weight: wt, date: sess.date };
-      });
-    });
     return map;
   })();
+  const lastFor = ex => lastLifts[normExercise(ex.name)];
+  /* Ready for more (#v4.12.0): last time every prescribed set was done at the
+     top weight for the full reps — the top of the range, where there is one. */
+  const nextWeight = ex => {
+    const last = lastFor(ex);
+    if (!last || !(last.weight > 0) || ex.weight === null || parseRepsNum(ex.reps) == null
+        || /\bsecs?\b/i.test(ex.name)) return null;
+    const goal = Math.max(...(String(ex.reps).split("/")[0].match(/\d+/g) || [0]).map(Number));
+    if (!goal || last.sets.length < (ex.sets || 1)) return null;
+    return last.sets.every(x => x.kg === last.weight && x.reps >= goal) ? stepWeight(last.weight, 1) : null;
+  };
 
-  const [checked,   setChecked]    = useState({});
-  const [weights,   setWeights]    = useState({});
-  const [collapsed, setCollapsed]  = useState(() =>
+  const [checked,   setChecked]    = useState(L.checked || {});
+  const [weights,   setWeights]    = useState(L.weights || {});
+  const [collapsed, setCollapsed]  = useState(() => L.collapsed ||
     Object.fromEntries((w.sections || []).map((s, i) => [i, !!s.collapsed]))
   );
   const [showTimer, setShowTimer]  = useState(false);
   const [showDone,  setShowDone]   = useState(false);
-  const [note,      setNote]       = useState("");
+  const [note,      setNote]       = useState(L.note || "");
   const [active,    setActive]     = useState(true);
-  const [elapsed]                  = useStopwatch(active);
+  const [elapsed]                  = useStopwatch(active, L.elapsed);
 
   // Auto rest timer (#5): persisted default duration; counts down after each set.
   const [restDur, setRestDur] = useState(() => {
@@ -2528,7 +2669,22 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
   const [restLeft, setRestLeft] = useState(0);
   // Manual rest: start a countdown now using the chosen length (falls back to 60s).
   const startRest = () => { setRestLeft(restDur > 0 ? restDur : 60); haptic(8); };
-  const [repsLog,  setRepsLog]  = useState({});   // "gi-si" -> actual reps logged (#3)
+  const [repsLog,  setRepsLog]  = useState(L.repsLog || {});   // "gi-si" -> actual reps logged (#3)
+
+  const [tried, setTried] = useState(L.tried || {});   // "gi-si" -> weight put there by "Try"
+
+  // Keep the session safe as it goes; the clock alone is worth a write every 15s
+  const finished = useRef(false);
+  useEffect(() => {
+    if (finished.current) return;
+    const begun = Object.values(checked).some(Boolean) || Object.keys(weights).length > 0
+      || Object.values(repsLog).some(Boolean) || addedEx.length > 0 || !!note.trim();
+    if (!begun) { clearLive(); return; }
+    storeJSON(LIVE_KEY, { workoutId, wk: w, date: startedOn, at: new Date().toISOString(),
+      state: { removed, setsAdd, addedEx, orderOv, secOv, secOrder, checked, weights,
+               repsLog, note, collapsed, elapsed, tried } });
+  }, [removed, setsAdd, addedEx, orderOv, secOv, secOrder, checked, weights, repsLog, note,
+      collapsed, Math.floor(elapsed / 15)]);
 
   // Snapshot the workout as it stands right now — including live add/remove/reorder,
   // added sets, and the weights actually used — as a new saveable workout (#saveas).
@@ -2598,16 +2754,38 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
     core:w.hue, finish:C.terracotta, cooldown:C.inkMuted,
   };
 
+  // The weight showing for a set (#perset): its own, else last time's, else the plan's
+  const setWeight = (ex, i) => {
+    const k = ex.gi + "-" + i;
+    if (weights[k] !== undefined) return weights[k];
+    const last = lastFor(ex);
+    return last ? last.weight : (ex.weight || 0);
+  };
+  /* What gets logged. A set ticked at the weight already showing counts as lifted
+     at that weight (#v4.12.0) — it used to be saved only if you had changed it. */
+  const loggedWeights = (() => {
+    const out = { ...weights };
+    allEx.forEach(ex => {
+      if (ex.weight === null) return;
+      for (let i = 0; i < exSets(ex); i++) {
+        const k = ex.gi + "-" + i, v = setWeight(ex, i);
+        if (checked[k] && out[k] === undefined && +v > 0) out[k] = +v;
+        if (!checked[k] && tried[k] !== undefined && tried[k] === out[k]) delete out[k];  // suggested, never lifted
+      }
+    });
+    return out;
+  })();
   // Heaviest weight logged across an exercise's sets (per-set model).
   const maxSetWeight = (ex) => {
     let mx = null;
     for (let i = 0; i < exSets(ex); i++) {
-      const v = weights[ex.gi + "-" + i];
+      const v = loggedWeights[ex.gi + "-" + i];
       if (v != null && v !== "" && (mx == null || +v > mx)) mx = +v;
     }
     return mx;
   };
   function handleSave() {
+    finished.current = true;
     const pbs = {};
     allEx.forEach(ex => {
       const logged = maxSetWeight(ex);
@@ -2617,9 +2795,11 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
     });
     onFinish({
       id:Date.now(), type:"workout", workoutId,
-      label:w.label, date:todayISO(),
+      label:w.label, date:startedOn,
       setsCompleted:doneSets, totalSets,
-      durationSecs:elapsed, note, weights, reps:repsLog, pbs,
+      durationSecs:elapsed, note, weights:loggedWeights, reps:repsLog, pbs,
+      ex: allEx.map(e => ({ g: e.gi, n: e.name, s: exSets(e),
+        r: e.reps != null ? e.reps : "-", w: e.weight != null ? +e.weight : null })),
       addedExercises: addedEx.map(a => ({ name: a.name, si: a.si, gi: a.gi, sets: a.sets, reps: a.reps, weight: a.weight })),
       setsAdded: setsAdd,
     });
@@ -2754,14 +2934,12 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
                 </div>
               </button>
               {open && (<>{vis.map((ex, vi) => {
-                const last = lastWeights[ex.name];
+                const last = lastFor(ex);
+                const next = nextWeight(ex);
+                const canStep = next != null && Array.from({length:exSets(ex)})
+                  .some((_, i) => !checked[ex.gi+"-"+i] && +setWeight(ex, i) < next);
                 const allDone = Array.from({length:exSets(ex)}).every((_, i) => checked[ex.gi+"-"+i]);
-                // Per-set weight (#perset): each set keeps its own value, defaulting to
-                // last time's weight, then the prescribed weight.
-                const setW = (si) => {
-                  const k = ex.gi + "-" + si;
-                  return weights[k] !== undefined ? weights[k] : (last ? last.weight : (ex.weight || 0));
-                };
+                const setW = (si) => setWeight(ex, si);
                 return (
                   <SwipeToDelete key={ex.gi} onDelete={() => removeExercise(ex.gi)}>
                   <Card style={{marginBottom:0,padding:"13px 14px",
@@ -2784,6 +2962,23 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew 
                             <span style={{color:C.inkSoft}}>
                               {"\u00B7"} last {last.weight}kg
                             </span>
+                          )}
+                          {canStep && (
+                            <button onClick={() => {
+                                haptic(10);
+                                const up = {};
+                                for (let i = 0; i < exSets(ex); i++) {
+                                  if (!checked[ex.gi + "-" + i]) up[ex.gi + "-" + i] = next;
+                                }
+                                setWeights(ws => ({ ...ws, ...up }));
+                                setTried(t => ({ ...t, ...up }));
+                              }}
+                              aria-label={"Use " + next + " kilograms for " + ex.name}
+                              style={{background:C.sageFog,border:"1px solid " + C.sagePale,
+                                borderRadius:100,padding:"4px 10px",cursor:"pointer",
+                                fontFamily:FONT.ui,fontSize:11,fontWeight:700,color:C.sageDark}}>
+                              {"\u2191"} Try {next}kg
+                            </button>
                           )}
                         </div>
                       </div>
@@ -7109,6 +7304,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const [showRideRecords, setShowRideRecords] = useState(false);  // #v4.6.5
   const [why, setWhy] = useState(null);                           // #v4.8.0
   const [showYear, setShowYear] = useState(false);                // #v4.8.1
+  const [raceId, setRaceId] = useState("5k");                     // 5k | 10k progress chart (#v4.12.0)
   const [editGoals,  setEditGoals]  = useState(false);
   const workouts  = sessions.filter(s => s.type === "workout");
   const strength  = sessions.filter(s => s.type === "strength");
@@ -7428,9 +7624,8 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const prs = (() => {
     const byKey = {};    // normalised name -> { kg, variants:Set }
     workouts.forEach(wk => {
-      const def = wks[wk.workoutId]; if (!def) return;
-      const names = [];
-      (def.sections || []).forEach(s => (s.exercises || []).forEach(e => names.push(e.name)));
+      const names = {};      // from the session itself, so later edits can't relabel it (#v4.12.0)
+      sessionExercises(wk, wks).forEach(e => { names[e.g] = e.n; });
       Object.entries(wk.weights || {}).forEach(([k, kg]) => {
         const gi = +String(k).split("-")[0];        // "gi" or "gi-si" -> gi
         const name = names[gi];
@@ -7519,11 +7714,9 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const [exPick,     setExPick]     = useState(null);  // selected exercise for progress chart (#3)
 
   // ── Training analytics (#1 balance, #2 volume, #3 progress) ──
-  // Walk gi (global index) of a workout def the same way WorkoutScreen does.
-  const eachExercise = (def, fn) => {
-    let gi = 0;
-    (def.sections || []).forEach(sec => (sec.exercises || []).forEach(ex => fn(ex, gi++)));
-  };
+  // Every exercise a session held, with the key its weights and reps are stored under.
+  const eachExercise = (s, fn) => sessionExercises(s, wks).forEach(e =>
+    fn({ name: e.n, sets: e.s, reps: e.r, weight: e.w }, e.g));
 
   // #1 — muscle balance across the selected range, counted in sets
   const muscleBalance = (() => {
@@ -7531,8 +7724,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
     const counts = {}; MUSCLE_ORDER.forEach(m => counts[m] = 0);
     let any = false;
     workouts.filter(s => s.date >= since).forEach(s => {
-      const def = wks[s.workoutId]; if (!def) return;
-      eachExercise(def, (ex) => {
+      eachExercise(s, (ex) => {
         const mg = classifyMuscle(ex.name);
         if (counts[mg] === undefined) return;       // "Other" ignored
         counts[mg] += (ex.sets || 1); any = true;
@@ -7545,9 +7737,8 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const volumeWeeks = (() => {
     const byWeek = {};
     workouts.forEach(s => {
-      const def = wks[s.workoutId]; if (!def) return;
       let vol = 0;
-      eachExercise(def, (ex, gi) => {
+      eachExercise(s, (ex, gi) => {
         const planned = ex.weight != null ? +ex.weight : null;
         // Per-set: use each set's own logged weight/reps; fall back to the old
         // per-exercise key, then the planned values.
@@ -7579,8 +7770,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const exerciseSeries = (() => {
     const map = {};
     [...workouts].sort((a, b) => (a.date < b.date ? -1 : 1)).forEach(s => {
-      const def = wks[s.workoutId]; if (!def) return;
-      eachExercise(def, (ex, gi) => {
+      eachExercise(s, (ex, gi) => {
         let mx = null;
         for (let si = 0; si < (ex.sets || 1); si++) {
           const v = s.weights ? s.weights[gi + "-" + si] : null;
@@ -8394,7 +8584,11 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       {/* Only workouts actually done in this range (#v4.9.9). It listed every
          workout you own, so the breakdown was mostly 0x bars for sessions you
          have never run, burying the handful you actually use. */}
-      {Object.values(wks)
+      {/* Deleted workouts keep their row, under the name they were logged with (#v4.12.0) */}
+      {[...Object.values(wks), ...Object.values(workouts.reduce((a, s) => {
+          if (s.workoutId && !wks[s.workoutId]) a[s.workoutId] = { id: s.workoutId, label: s.label, hue: C.sage };
+          return a;
+        }, {}))]
         .map(wk => ({ wk, cnt: workouts.filter(s => s.workoutId === wk.id).length }))
         .filter(x => x.cnt > 0)
         .sort((a, b) => b.cnt - a.cnt)
@@ -8662,6 +8856,49 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         <StatCard label="Longest" value={longestRun ? distOut(longestRun).toFixed(1) : "-"}
           icon="run" col={C.sky} sub={longestRun ? DIST_UNIT : null} />
       </div>
+
+      {/* Best 5K / 10K month by month against the target (#v4.12.0). Same rules as
+         the records, one best per month. Short ranges widen to a year: a month
+         of monthly bests is a single dot. */}
+      <SecHead icon="chart" label="5K and 10K progress" />
+      {(() => {
+        const b = PB_BUCKETS.find(x => x.id === raceId);
+        const d = new Date();
+        const from = rangeId === "all" || rangeId === "1y" ? rangeFrom
+          : localISO(new Date(d.getFullYear(), d.getMonth() - 11, 1));
+        const months = {};
+        runsOnly.forEach(r => { if ((r.date || "") >= from)
+          (months[r.date.slice(0, 7)] = months[r.date.slice(0, 7)] || []).push(r); });
+        const series = Object.keys(months).sort()
+          .map(k => quicker(bestAt(months[k], b), bestSplitIn(months[k], b.id)))
+          .filter(Boolean).map(x => ({ date: x.run.date, v: x.mins }));
+        const goal = raceId === "5k" ? targets.fiveK : targets.tenK;
+        const span = rangeId === "all" ? "all time" : rangeId === "1y" ? thisYear : "last 12 months";
+        return (<>
+          <div style={{display:"flex",gap:5,background:C.surfaceAlt,borderRadius:11,padding:4,marginBottom:8}}>
+            {["5k","10k"].map(id => (
+              <button key={id} onClick={() => { haptic(6); setRaceId(id); }} aria-pressed={raceId === id}
+                style={{flex:1,padding:"8px 0",border:"none",cursor:"pointer",borderRadius:8,
+                  fontFamily:FONT.ui,fontSize:12,fontWeight:600,
+                  background:raceId === id ? C.surface : "transparent",
+                  color:raceId === id ? C.ink : C.inkMuted,
+                  boxShadow:raceId === id ? "0 1px 4px " + C.shadow : "none"}}>{id.toUpperCase()}</button>
+            ))}
+          </div>
+          {series.length > 1
+            ? <Trend series={series} target={goal} fmt={fmtClock} decimals={2} lowerBetter col={C.sky}
+                value={Math.min(...series.map(x => x.v))} deltaValue={0}
+                label={"Monthly best " + b.label}
+                note={"Your best each month, " + span + ". The figure is the quickest; a lower line is faster."} />
+            : <Card style={{padding:"14px 16px",marginBottom:8}}>
+                <div style={{fontSize:12,color:C.inkMid,lineHeight:1.55}}>
+                  {"This needs a " + b.label + " in at least two different months. "
+                    + (series.length ? "There is one so far" : "There are none") + " in " 
+                    + (rangeId === "all" ? "your history." : rangeId === "1y" ? thisYear + "." : "the last 12 months.")}
+                </div>
+              </Card>}
+        </>);
+      })()}
 
       {/* Pace trend at the distances actually run. The headline is the range's
          average pace — total time over total distance, so a long run counts for
@@ -9890,7 +10127,7 @@ function ProfileInput({ seedKey, seed, onCommit, type="text", placeholder, width
 function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, setScheme,
                           liveSessions, customWorkouts, bodyWeights, allSessions, onImport, onResetAll,
                           onScanDupes, onApplyDupes,
-                          healthArchive, onHealthFile }) {
+                          healthArchive, onHealthFile, lastBackup, onBackup }) {
   const units = profile.units || "metric";   // "metric" | "imperial"
   const [showBackup, setShowBackup] = useState(false);
   const [dupeMsg, setDupeMsg] = useState(null);   // result of a manual duplicate sweep
@@ -10142,11 +10379,14 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           Save a complete backup of <strong>everything</strong> on this device — sessions,
           custom workouts, body weights, profile and settings — to a single file you can
           keep or move to another phone. Do this before clearing Safari data.
+          <div style={{marginTop:6,color:C.inkMuted}}>
+            {lastBackup ? "Last backup: " + fmtDate(lastBackup) : "No backup recorded yet."}
+          </div>
         </div>
         <input ref={restoreRef} type="file" accept="application/json,.json"
           onChange={onRestoreFile} style={{display:"none"}} />
         <div style={{display:"flex",gap:8,marginBottom:8}}>
-          <button onClick={downloadBackup}
+          <button onClick={onBackup}
             style={{flex:1,padding:"12px 0",border:"none",cursor:"pointer",borderRadius:11,
               fontFamily:FONT.ui,fontSize:13,fontWeight:600,background:C.sageDark,
               color:C.white,boxShadow:"0 1px 4px " + C.shadow}}>
@@ -11145,6 +11385,11 @@ function Tutorial({ firstName, setTab, onClose }) {
   );
 }
 
+runMigrations();
+// The monthly reminder counts from the last backup, or from the first launch that could record one
+const BACKUP_KEY = "logit_v1_backup";
+try { if (!localStorage.getItem(BACKUP_KEY)) storeJSON(BACKUP_KEY, { since: todayISO() }); } catch (e) {}
+
 export default function App() {
   const [tab,          setTab]          = useState("home");
   const [activeWkId,   setActiveWkId]   = useState(null);
@@ -11166,6 +11411,12 @@ export default function App() {
   const [a2hsDismissed, setA2hsDismissed] = usePersist("logit_v1_a2hs", false); // home-screen hint
   const [healthSync,   setHealthSync]   = usePersist(HEALTH_SYNC_KEY, null);    // last Apple Health sync (#11)
   const [healthToast,  setHealthToast]  = useState(null);  // transient "Health synced" banner
+  const [backupInfo,   setBackupInfo]   = usePersist(BACKUP_KEY, { since: todayISO() }); // {at, since, snooze}
+  const [live,         setLive]         = useState(readLive);   // unfinished workout, if any (#v4.12.0)
+  const [resuming,     setResuming]     = useState(null);       // the one being picked up again
+  const [askLive,      setAskLive]      = useState(null);       // id wanted while another is unfinished
+  const [undo,         setUndo]         = useState(null);       // last deleted session, briefly
+  const [saveFailed,   setSaveFailed]   = useState(false);
   const sessionsRef = useRef([]);  // latest sessions/deletions for the hash handler
   const deletedRef  = useRef([]);
   const [showTour, setShowTour] = useState(false);  // first-run guided tour
@@ -11362,17 +11613,67 @@ export default function App() {
     .filter(s => !deletedIds.includes(s.id))   // honour deletions of baked OR live sessions
     .sort((a, b) => (a.date < b.date ? -1 : 1));
 
+  // Told by storeJSON whenever a write fails, or later goes through
+  useEffect(() => {
+    const on = () => setSaveFailed(Object.keys(UNSAVED).length > 0);
+    on();
+    window.addEventListener("cadence-save", on);
+    return () => window.removeEventListener("cadence-save", on);
+  }, []);
+  useEffect(() => {
+    if (!undo) return;
+    const t = setTimeout(() => setUndo(null), 7000);
+    return () => clearTimeout(t);
+  }, [undo]);
+  function doBackup() {
+    const next = { since: (backupInfo && backupInfo.since) || todayISO(), at: todayISO() };
+    setBackupInfo(next);
+    downloadBackup({ [BACKUP_KEY]: next });
+  }
+  const daysAgo = n => { const d = new Date(); d.setDate(d.getDate() - n); return localISO(d); };
+  const backupDue = userSessions.length > 0 && !!backupInfo
+    && (backupInfo.at || backupInfo.since || todayISO()) <= daysAgo(30)
+    && !(backupInfo.snooze && backupInfo.snooze > todayISO());
+
+  // Start a workout, unless one is waiting to be finished
+  function startWorkout(id) {
+    const d = readLive();
+    if (d) { setLive(d); setAskLive(id); return; }
+    setResuming(null); setActiveWkId(id);
+  }
+  function resumeWorkout() {
+    const d = readLive();
+    setAskLive(null); setLive(d);
+    if (d) { haptic(10); setResuming(d); setActiveWkId(d.workoutId); }
+  }
+  function discardLive(thenStart) {
+    clearLive(); setLive(null); setAskLive(null); setResuming(null);
+    if (thenStart) setActiveWkId(thenStart);
+  }
   function finishWorkout(log) {
     haptic([10, 40, 18]);
+    clearLive(); setLive(null); setResuming(null);
     setUserSessions(s => [...s, log]);
     setActiveWkId(null);
     setTab("home");
   }
-  function addSession(s)     { haptic(12); setUserSessions(p => [...p, s]); }
+  function addSession(s)     { haptic(12); setUserSessions(p => [...p, stampExercises(s, ALLWK)]); }
   function deleteSession(id) {
     haptic(20);
+    const at = userSessions.findIndex(x => x.id === id);
+    const gone = at >= 0 ? userSessions[at] : allSessions.find(x => x.id === id);
+    if (gone) setUndo({ s: gone, at, listed: deletedIds.includes(id) });
     setUserSessions(p => p.filter(x => x.id !== id));   // remove if it's a live entry
     setDeletedIds(p => p.includes(id) ? p : [...p, id]); // also suppress baked entries
+  }
+  function undoDelete() {
+    if (!undo) return;
+    haptic(12);
+    const { s, at, listed } = undo;
+    if (!listed) setDeletedIds(p => p.filter(x => x !== s.id));
+    if (at >= 0) setUserSessions(p => p.some(x => x.id === s.id) ? p
+      : [...p.slice(0, at), s, ...p.slice(at)]);
+    setUndo(null);
   }
   function editSession(updated) {
     // a hand-edited Health import becomes the user's own — later syncs leave it alone
@@ -11622,12 +11923,47 @@ export default function App() {
         </button>
       </Sheet>
 
+      {/* Unfinished workout in the way of a new one, or about to be thrown away (#v4.12.0) */}
+      <Sheet open={!!askLive && !!live} onClose={() => setAskLive(null)}
+        title={askLive === "discard" ? "Discard this workout?" : "You have an unfinished workout"}>
+        {live && (
+          <div>
+            <div style={{fontSize:13,color:C.inkMid,lineHeight:1.6,marginBottom:16}}>
+              <strong>{live.wk.label}</strong>, started {fmtDate(live.date || todayISO())}, has{" "}
+              {Object.values(live.state.checked || {}).filter(Boolean).length} sets ticked that
+              haven't been logged. {askLive === "discard" ? "Discarding" : "Starting another workout"} deletes them.
+            </div>
+            <Btn label="Resume it" primary full onClick={resumeWorkout} />
+            <Btn label={askLive === "discard" ? "Discard it" : "Discard it and start the new one"} full
+              style={{marginTop:9}}
+              onClick={() => discardLive(askLive === "discard" ? null : askLive)} />
+          </div>
+        )}
+      </Sheet>
+
+      {undo && (
+        <div style={{position:"fixed",left:0,right:0,zIndex:360,
+          bottom:"calc(" + (saveFailed || live || backupDue ? 146 : 72) + "px + env(safe-area-inset-bottom,0px))",
+          display:"flex",justifyContent:"center",pointerEvents:"none"}}>
+          <div role="status" style={{maxWidth:400,width:"100%",margin:"0 16px",pointerEvents:"auto",
+            background:"#1F2A22",color:"#FFFFFF",borderRadius:13,padding:"8px 8px 8px 15px",
+            display:"flex",alignItems:"center",gap:10,boxShadow:"0 6px 22px rgba(0,0,0,0.35)"}}>
+            <span style={{flex:1,minWidth:0,fontSize:13,overflow:"hidden",textOverflow:"ellipsis",
+              whiteSpace:"nowrap"}}>Deleted {sessLabel(undo.s)}</span>
+            <button onClick={undoDelete} style={{background:"rgba(255,255,255,0.16)",border:"none",
+              borderRadius:9,color:"#FFFFFF",fontFamily:FONT.ui,fontSize:13,fontWeight:700,
+              padding:"10px 16px",cursor:"pointer"}}>Undo</button>
+          </div>
+        </div>
+      )}
+
       {activeWkId ? (
         <WorkoutScreen
           workoutId={activeWkId}
           onFinish={finishWorkout}
-          onBack={() => setActiveWkId(null)}
+          onBack={() => { setActiveWkId(null); setResuming(null); setLive(readLive()); }}
           wks={ALLWK}
+          live={resuming}
           history={allSessions}
           onSaveAsNew={addWorkout} />
       ) : (
@@ -11639,13 +11975,13 @@ export default function App() {
                 onAddSession={addSession}
                 onDeleteSession={deleteSession}
                 onEditSession={editSession}
-                onStart={setActiveWkId}
+                onStart={startWorkout}
                 onAddWorkout={addWorkout}
                 profile={profile}
                 wks={ALLWK} />
             )}
             {tab === "train" && (
-              <TrainScreen onStart={setActiveWkId} sessions={allSessions} onAddWorkout={addWorkout} onDeleteWorkout={deleteWorkout} wks={ALLWK} hiddenCount={hiddenWorkouts.length} onRestore={restoreWorkouts} onLogSession={addSession} hiddenWorkouts={hiddenWorkouts} onAddFromLibrary={(id) => setHiddenWorkouts(h => h.filter(x => x !== id))} />
+              <TrainScreen onStart={startWorkout} sessions={allSessions} onAddWorkout={addWorkout} onDeleteWorkout={deleteWorkout} wks={ALLWK} hiddenCount={hiddenWorkouts.length} onRestore={restoreWorkouts} onLogSession={addSession} hiddenWorkouts={hiddenWorkouts} onAddFromLibrary={(id) => setHiddenWorkouts(h => h.filter(x => x !== id))} />
             )}
             {tab === "stats" && (
               <StatsScreen sessions={allSessions} bodyWeights={bodyWeights} setBodyWeights={setBodyWeights} profile={profile} setProfile={setProfile} wks={ALLWK} firstUse={firstUse} healthSeries={healthSeries} kmSplits={kmSplits} />
@@ -11660,9 +11996,43 @@ export default function App() {
                 onImport={importSessions} onResetAll={resetAllData}
                 onScanDupes={scanDuplicates} onApplyDupes={applyDuplicateRemoval}
                 healthArchive={healthArchive}
+                lastBackup={backupInfo && backupInfo.at} onBackup={doBackup}
                 onHealthFile={importHealthFromFile} />
             )}
           </div>
+          {/* One notice at a time, most urgent first (#v4.12.0) */}
+          {(() => {
+            const n = saveFailed ? { col: C.terracotta, icon: "note", title: "Your last change couldn't be saved",
+                body: "This phone's storage for Cadence may be full. Back up now so nothing is lost.",
+                go: "Back up", onGo: doBackup }
+              : live ? { col: C.sage, icon: "dumbbell", title: "Unfinished: " + live.wk.label,
+                body: Object.values(live.state.checked || {}).filter(Boolean).length + " sets done \u00B7 "
+                  + fmtDate(live.date || todayISO()),
+                go: "Resume", onGo: resumeWorkout, no: "Discard", onNo: () => setAskLive("discard") }
+              : backupDue ? { col: C.gold, icon: "note",
+                title: backupInfo.at ? "Last backup: " + fmtDate(backupInfo.at) : "Time for a backup",
+                body: "Your history lives only on this phone.",
+                go: "Back up", onGo: doBackup,
+                no: "Later", onNo: () => setBackupInfo(p => ({ ...p, snooze: daysAgo(-7) })) }
+              : null;
+            if (!n) return null;
+            const btn = { border: "none", borderRadius: 100, cursor: "pointer", fontFamily: FONT.ui,
+              fontSize: 12, fontWeight: 700, padding: "9px 13px", flexShrink: 0 };
+            return (
+              <div role="status" style={{display:"flex",alignItems:"center",gap:9,flexShrink:0,
+                background:C.surface,borderTop:"1px solid " + C.lineSoft,
+                borderLeft:"3px solid " + n.col,padding:"9px 12px 9px 13px"}}>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{fontSize:13,fontWeight:700,color:C.ink,lineHeight:1.25,overflow:"hidden",
+                    textOverflow:"ellipsis",whiteSpace:saveFailed ? "normal" : "nowrap"}}>{n.title}</div>
+                  <div style={{fontSize:11,color:C.inkSoft,marginTop:2,lineHeight:1.35}}>{n.body}</div>
+                </div>
+                {n.no && <button onClick={n.onNo} style={{...btn,background:"transparent",color:C.inkMid}}>{n.no}</button>}
+                <button onClick={n.onGo} style={{...btn,background:C.sageDark,
+                  color:isDark ? "#12160F" : "#FFFFFF"}}>{n.go}</button>
+              </div>
+            );
+          })()}
           <NavBar tab={tab} setTab={setTab} compact={dev.compactH} />
         </div>
       )}
