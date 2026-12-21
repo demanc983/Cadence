@@ -96,8 +96,9 @@ const EXPLAIN = {
         + "with your all-time best shown underneath when it's quicker. From every run logged or "
         + "imported. A run counts for a distance only if it covers the full distance: "
         + "a 5K record needs 4.8-6.2km, so a 4.5km run can never set one. The 1K is the "
-        + "exception once export.zip is imported: it's your quickest kilometre inside any GPS "
-        + "run, ignoring kilometres that drop more than 5m." },
+        + "exception for 1K, 5K and 10K once export.zip is imported: they're your quickest "
+        + "stretch of that distance inside any GPS run, ignoring stretches that drop more than "
+        + "5m per km." },
   vo2: { title: "VO2 max", how: "measured",
     body: "Read from your Apple Health export, exactly as your Watch recorded it. "
         + "Cadence does not estimate it when a real reading exists. If this is empty, "
@@ -1024,7 +1025,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.11";
+const APP_VERSION = "v4.10.12";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -7172,30 +7173,34 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
     }
     return best;
   }
-  /* Fastest kilometre inside a run, read from its GPS track at import
-     (#v4.10.11). Only kilometres losing 5m of height or less count, so a
-     downhill can't set it. Competes with standalone ~1km runs for the 1K. */
+  /* Fastest 1K / 5K / 10K inside a run, read from its GPS track at import
+     (#v4.10.11, 5K and 10K #v4.10.12). A stretch only counts if it loses no
+     more than 5m of height per km, so a downhill can't set it. Competes with
+     whole runs of about that distance. */
   const hasKmSplits = !!(kmSplits && Object.keys(kmSplits).length);
-  const bestKmIn = runs => {
+  const hasLongSplits = hasKmSplits && Object.keys(kmSplits).some(k => { const v = kmSplits[k]; return v && v.t == null; });
+  const bestSplitIn = (runs, id) => {
     if (!hasKmSplits) return null;
     let best = null;
     for (const r of runs) {
-      const k = kmSplits[startKey(r.startTime)];
+      const e = splitEfforts(kmSplits[startKey(r.startTime)]);
+      const k = e && e[id];
       if (!k || !k.t) continue;
+      const km = (SPLIT_DISTS.find(D => D.id === id) || { m: 1000 }).m / 1000;
       const mins = k.t / 60;
-      if (!best || mins < best.mins) best = { mins, pace: mins, run: r, split: k };
+      if (!best || mins < best.mins) best = { mins, pace: mins / km, run: r, split: k, km };
     }
     return best;
   };
   const quicker = (a, b) => (!a ? b : !b ? a : (b.mins < a.mins ? b : a));
   const pbs = PB_BUCKETS.map(b => ({
     ...b,
-    inRange: b.id === "1k" ? quicker(bestAt(rRuns, b), bestKmIn(rRuns)) : bestAt(rRuns, b),
-    allTime: b.id === "1k" ? quicker(bestAt(runsOnly, b), bestKmIn(runsOnly)) : bestAt(runsOnly, b),
+    inRange: quicker(bestAt(rRuns, b), bestSplitIn(rRuns, b.id)),
+    allTime: quicker(bestAt(runsOnly, b), bestSplitIn(runsOnly, b.id)),
   }));
   // What sits under a record: pace, or for a kilometre taken from a longer run, which run.
   const pbSub = x => (x.split
-    ? "in a " + (+x.run.distance).toFixed(1) + "km run"
+    ? (x.km > 1 ? fmtPace(x.pace) + "/km \u00B7 " : "") + "in a " + (+x.run.distance).toFixed(1) + "km run"
     : fmtPace(x.pace) + "/km") + " \u00B7 " + fmtDate(x.run.date);
   const fmtClock = mins => {
     if (mins == null) return "-";
@@ -7583,11 +7588,17 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           );
         })()}
         <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:12,marginBottom:4}}>
-          {hasKmSplits
+          {hasLongSplits
+            ? "1K, 5K and 10K are your quickest stretch of that distance anywhere inside a run, "
+              + "timed from the GPS track. A stretch only counts if it loses no more than 5m of "
+              + "height per km from start to finish (25m over 5K, 50m over 10K), so a downhill "
+              + "can't set it. Runs without a track (treadmill, hand-logged) still count as whole "
+              + "runs of about that distance. Half is whole runs only."
+            : hasKmSplits
             ? "1K is your quickest kilometre anywhere inside a run, timed from the GPS track. "
               + "Only kilometres that lose 5m of height or less from start to finish count, "
-              + "so a downhill can't set it. Runs without a track (treadmill, hand-logged) "
-              + "still count as a whole run of about 1km."
+              + "so a downhill can't set it. Import export.zip again to add 5K and 10K "
+              + "from inside longer runs too."
             : "1K is the best standalone run of about a kilometre. To find your quickest "
               + "kilometre inside longer runs, import export.zip from Settings — it holds "
               + "each run's GPS track, which export.xml doesn't."}
@@ -9357,7 +9368,7 @@ function parseHealthXMLStreamed(file, onProgress, chunkSource) {
     // Route files ride along only as far as here: kept for the zip pass, never stored.
     const routes = {};
     sessions.forEach(s => {
-      if (s.routeFile) { const k = startKey(s.startTime); if (k && IS_RUN(s)) routes[k] = s.routeFile; delete s.routeFile; }
+      if (s.routeFile) { const k = startKey(s.startTime); if (k && IS_RUN(s)) routes[k] = { p: s.routeFile, km: +s.distance || 0 }; delete s.routeFile; }
     });
     return { sessions, series: seriesOut(), sawHealthData, routes };
   })();
@@ -9469,9 +9480,13 @@ async function zipEntryText(file, ent) {
    Cleaning, all checked against a real export and Strava's own 1K bests:
      • points with horizontal accuracy worse than 15m are dropped
      • a jump faster than 7.5 m/s (2:13/km) is GPS noise, not running
-     • a gap of over 10s is a pause: no distance is credited across it, and
-       no window may span it                                                  */
-const SPLIT_MAX_DROP_M = 5;
+     • a gap of over 10s is the Watch paused: it adds no distance and no time
+     • the track is scaled to the Watch's distance for the run (within 5%)   */
+const SPLIT_MAX_DROP_M = 5;   // per kilometre: 5m over 1K, 25m over 5K, 50m over 10K (0.5% average)
+// Distances timed inside each run (#v4.10.12 added 5K and 10K). Keys match PB_BUCKETS ids.
+const SPLIT_DISTS = [ { id:"1k", m:1000 }, { id:"5k", m:5000 }, { id:"10k", m:10000 } ];
+// Older imports stored only the 1K as {t,d,at}; newer ones store {"1k":{…},"5k":{…},…}.
+function splitEfforts(v) { return !v ? null : (v.t != null ? { "1k": v } : v); }
 /* One key for a run's start, whichever importer wrote it: export.xml gives
    "2024-01-04 10:05:59 +0100", the health-history file "2024-01-04T09:05:59.000Z".
    Both become epoch seconds, so a split finds its run either way. */
@@ -9484,7 +9499,7 @@ function startKey(st) {
   const t = Date.parse(m[1] + "T" + m[2] + tz);
   return isNaN(t) ? null : String(Math.round(t / 1000));
 }
-function bestKmFromGpx(text) {
+function bestKmFromGpx(text, watchKm) {
   const re = /<trkpt lon="([-\d.]+)" lat="([-\d.]+)">\s*<ele>([-\d.]+)<\/ele>\s*<time>([^<]+)<\/time>(?:\s*<extensions>[\s\S]*?<hAcc>([\d.]+)<\/hAcc>)?/g;
   const lon = [], lat = [], ele = [], tm = [];
   let m;
@@ -9496,7 +9511,10 @@ function bestKmFromGpx(text) {
   }
   if (tm.length < 60) return null;
   const rad = Math.PI / 180;
-  const cum = [0], T = [tm[0]], E = [ele[0]], gapBefore = [0];
+  // T is active time: a recording hole of over 10s is the Watch paused, so it
+  // adds neither distance nor time — exactly how the run's own duration is kept.
+  const cum = [0], T = [0], E = [ele[0]];
+  let trackM = 0;   // track distance the Watch would have counted, for the comparison
   for (let k = 1; k < tm.length; k++) {
     const dt = tm[k] - tm[k - 1];
     if (dt <= 0) continue;
@@ -9505,36 +9523,56 @@ function bestKmFromGpx(text) {
       + Math.cos(p1) * Math.cos(p2) * Math.sin((lon[k] - lon[k - 1]) * rad / 2) ** 2;
     let dd = 2 * 6371000 * Math.asin(Math.sqrt(a));
     const gap = dt > 10;
+    // A hole where you barely moved is the Watch paused: it's out of the Watch's
+    // distance too. A hole where you kept moving is a GPS dropout the Watch still
+    // counted, so it stays in the comparison and can't be stretched back in.
+    if (!gap ? dd / dt <= 7.5 : (dd / dt >= 1.5 && dd / dt <= 7.5)) trackM += dd;
     if (gap || dd / dt > 7.5) dd = 0;
-    cum.push(cum[cum.length - 1] + dd); T.push(tm[k]); E.push(ele[k]);
-    gapBefore.push(gapBefore[gapBefore.length - 1] + (gap ? 1 : 0));
+    cum.push(cum[cum.length - 1] + dd); T.push(T[T.length - 1] + (gap ? 0 : dt)); E.push(ele[k]);
   }
-  let best = null, j = 0;
-  for (let i = 0; i < cum.length; i++) {
-    while (j < cum.length && cum[j] - cum[i] < 1000) j++;
-    if (j >= cum.length) break;
-    if (gapBefore[j] !== gapBefore[i]) continue;          // a pause inside the window
-    const f = (cum[i] + 1000 - cum[j - 1]) / Math.max(1e-9, cum[j] - cum[j - 1]);
-    const dur = T[j - 1] + f * (T[j] - T[j - 1]) - T[i];
-    const drop = E[i] - (E[j - 1] + f * (E[j] - E[j - 1]));
-    if (drop > SPLIT_MAX_DROP_M || dur < 150) continue;   // downhill, or impossible
-    if (!best || dur < best.t) best = { t: Math.round(dur * 10) / 10,
-      d: Math.round(-drop * 10) / 10, at: Math.round(cum[i] / 10) / 100 };
+  // Point-to-point GPS cuts corners, so a track reads a little short of the
+  // Watch (9.84-9.99km for runs it logged as 10.0). Scale it to the Watch's own
+  // distance for the run, as long as the two are within 5% of each other.
+  // Compared on what the Watch counted (dropouts in, pauses out), so distance
+  // lost in a dropout isn't made up by stretching the rest — which would flatter a time.
+  const gpsM = trackM;
+  if (watchKm > 0 && gpsM > 0) {
+    const f = watchKm * 1000 / gpsM;
+    if (f > 0.95 && f < 1.05) for (let k = 0; k < cum.length; k++) cum[k] *= f;
   }
-  return best;
+  // Same sliding window for each distance; the height cap scales with it.
+  const out = {};
+  for (const D of SPLIT_DISTS) {
+    if (cum[cum.length - 1] < D.m) break;
+    const km = D.m / 1000, cap = SPLIT_MAX_DROP_M * km;
+    let best = null, j = 0;
+    for (let i = 0; i < cum.length; i++) {
+      while (j < cum.length && cum[j] - cum[i] < D.m) j++;
+      if (j >= cum.length) break;
+      const f = (cum[i] + D.m - cum[j - 1]) / Math.max(1e-9, cum[j] - cum[j - 1]);
+      const dur = T[j - 1] + f * (T[j] - T[j - 1]) - T[i];
+      const drop = E[i] - (E[j - 1] + f * (E[j] - E[j - 1]));
+      if (drop > cap || dur < 150 * km) continue;           // downhill, or impossible
+      if (!best || dur < best.t) best = { t: Math.round(dur * 10) / 10,
+        d: Math.round(-drop * 10) / 10, at: Math.round(cum[i] / 10) / 100 };
+    }
+    if (best) out[D.id] = best;
+  }
+  return Object.keys(out).length ? out : null;
 }
-// Read every running route the export points at. Returns { startKey: {t,d,at} }.
+// Read every running route the export points at. Returns { startKey: {"1k":{t,d,at}, "5k":…, "10k":…} }.
 async function bestKmsFromZip(file, entries, routes, onProgress) {
   const byTail = {};
   Object.keys(entries).forEach(n => { const i = n.indexOf("workout-routes/"); if (i >= 0) byTail[n.slice(i)] = entries[n]; });
   const keys = Object.keys(routes);
   const out = {};
   for (let i = 0; i < keys.length; i++) {
-    const p = routes[keys[i]];
+    const rt = routes[keys[i]];
+    const p = typeof rt === "string" ? rt : rt.p;
     const at = p.indexOf("workout-routes/");
     const ent = at >= 0 ? byTail[p.slice(at)] : null;
     if (ent) {
-      try { const b = bestKmFromGpx(await zipEntryText(file, ent)); if (b) out[keys[i]] = b; }
+      try { const b = bestKmFromGpx(await zipEntryText(file, ent), rt.km); if (b) out[keys[i]] = b; }
       catch (e) { /* one unreadable route shouldn't sink the import */ }
     }
     if (onProgress && (i % 8 === 7 || i === keys.length - 1)) {
@@ -9865,7 +9903,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
       if (res.error) { setImportState({ error: res.error }); return; }
       const nRoutes = Object.keys(res.routes || {}).length;
       res.splits = nRoutes ? await bestKmsFromZip(file, entries, res.routes,
-        f => setImportState({ parsing: true, name, pct: 0.85 + 0.15 * f, stage: "Finding your fastest kilometres" })) : {};
+        f => setImportState({ parsing: true, name, pct: 0.85 + 0.15 * f, stage: "Finding your fastest 1K, 5K and 10K" })) : {};
       finishXmlImport(res);
       return;
     }
@@ -10537,8 +10575,8 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
             {importState.result.splits && (
               <div style={{fontSize:12,color:C.inkMid,lineHeight:1.5,marginTop:-8,marginBottom:12}}>
                 {Object.keys(importState.result.splits).length
-                  ? "Fastest kilometre found inside " + Object.keys(importState.result.splits).length.toLocaleString("en-GB") + " GPS runs."
-                  : "No GPS run tracks in this export, so no fastest-kilometre times."}
+                  ? "Fastest 1K, 5K and 10K found inside " + Object.keys(importState.result.splits).length.toLocaleString("en-GB") + " GPS runs."
+                  : "No GPS run tracks in this export, so no split times."}
               </div>
             )}
             <div style={{background:C.sageFog,border:"1px solid " + C.sagePale,borderRadius:12,
