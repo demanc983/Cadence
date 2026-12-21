@@ -1025,7 +1025,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.10.12";
+const APP_VERSION = "v4.10.13";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -3755,9 +3755,14 @@ function maskClock(v) {
    Deliberately conservative: it strips superset tags, bracketed asides, unit
    annotations and plurals, and nothing else. "Side Plank" must not become
    "Plank", and "Bench Press" must not become "Bench Pres". */
+/* Superset / circuit tags in front of a name (#v4.10.13 widened): "C2. ",
+   "1A. ", "2b) ", "A1 ", "1. ", "B: ". A letter-and-number tag may end in
+   punctuation or a space; a lone letter or number needs . : or ) — so
+   "1-Arm Row" and "T-Bar Row" keep their names. */
+const EX_TAG = /^\s*(?:(?:[a-h]\s?\d{1,2}|\d{1,2}\s?[a-h])(?:\s*[.):\-\u2013]\s*|\s+)|(?:[a-h]|\d{1,2})\s*[.):]\s*)/i;
+function stripExTag(name) { return String(name || "").replace(EX_TAG, ""); }
 function normExercise(name) {
-  let n = String(name || "").toLowerCase();
-  n = n.replace(/^[a-h]\s*\d?\s*[.):-]\s*/i, "");            // "C2. "
+  let n = stripExTag(name).toLowerCase();
   n = n.replace(/\([^)]*\)/g, " ");                            // "(out to in)"
   n = n.replace(/[^a-z0-9]+/g, " ").trim();
   n = n.replace(/\b(reps?|secs?|seconds?|mins?|minutes?)\b/g, " ");
@@ -3773,15 +3778,14 @@ function normExercise(name) {
    and "30-45 deg" say which movement it is, so they stay. Capitalisation is
    left exactly as typed. */
 function prettyExercise(name) {
-  return String(name || "")
-    .replace(/^[a-h]\s*\d?\s*[.):-]\s*/i, "")
+  return stripExTag(name)
     .replace(/[\s,;-]*\b(reps?|secs?|seconds?|mins?|minutes?)\s*$/i, "")
     .trim() || String(name || "").trim();
 }
 // Of the spellings seen, the one to show: no superset tag, no trailing unit,
 // then the shortest — then tidied.
 function bestExerciseName(variants) {
-  const clean = variants.filter(v => !/^[a-h]\s*\d?\s*[.):-]/i.test(v)
+  const clean = variants.filter(v => !EX_TAG.test(v)
     && !/\b(reps?|secs?|seconds?)\s*$/i.test(v));
   const pool = clean.length ? clean : variants;
   return prettyExercise(pool.slice().sort((a, b) => a.length - b.length || (a < b ? -1 : 1))[0]);
