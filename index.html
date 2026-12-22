@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="93aeda94f5" />
+  <meta name="cadence-build" content="2292437606" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -1156,7 +1156,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.12.0";
+const APP_VERSION = "v4.13.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -1191,10 +1191,45 @@ function useDevice() {
   return d;
 }
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 const SCHEMA_KEY = "logit_v1_schema";
 // MIGRATIONS[n] upgrades localStorage from shape (n-1) -> n. Add as needed.
 const MIGRATIONS = {
+  /* 8 — say which exercises are timed (#v4.13.0). Saved workouts get the same
+     fixes as the built-ins (fixTarget). In history, an exercise whose name
+     carried "sec" had seconds typed or filled into its reps; those were never
+     reps, and how long was held wasn't recorded, so they are cleared. */
+  8: (ls) => {
+    const cw = JSON.parse(ls.getItem("logit_v1_custom_wk") || "{}") || {};
+    let n = 0;
+    Object.values(cw).forEach(w => ((w && w.sections) || []).forEach(sec => (sec.exercises || []).forEach(e => {
+      const f = fixTarget(e.name, e.reps, sec.type);
+      if (f.name !== e.name || f.reps !== String(e.reps)) { e.name = f.name; e.reps = f.reps; n++; }
+    })));
+    if (n) ls.setItem("logit_v1_custom_wk", JSON.stringify(cw));
+    const list = JSON.parse(ls.getItem("logit_v1_sessions") || "[]");
+    if (!Array.isArray(list)) return;
+    let m = 0;
+    const out = list.map(s => {
+      if (!s || !Array.isArray(s.ex)) return s;
+      let reps = s.reps, touched = false;
+      const ex = s.ex.map(e => {
+        const f = fixTarget(e.n, e.r, "", { history: true });
+        if (f.name === e.n && f.reps === String(e.r)) return e;
+        touched = true;
+        if (f.moved && reps) {
+          reps = { ...reps };
+          for (let i = 0; i < (e.s || 1); i++) delete reps[e.g + "-" + i];
+          delete reps[e.g];
+        }
+        return { ...e, n: f.name, r: f.reps };
+      });
+      if (!touched) return s;
+      m++;
+      return { ...s, ex, reps };
+    });
+    if (m) ls.setItem("logit_v1_sessions", JSON.stringify(out));
+  },
   /* 7 — write the exercise names into every logged workout (#v4.12.0).
      Weights are keyed by an exercise's position, and names used to be looked up
      in the workout as it is NOW, so inserting an exercise re-labelled every
@@ -2579,7 +2614,7 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew,
     const dw = (typeof defaultWeightFor === "function") ? defaultWeightFor(ex.equip) : 20;
     setAddedEx(a => [...a, {
       gi, si: picker, name: ex.name, sets: 3,
-      reps: ex.timed ? "30 sec" : "10",
+      reps: libTarget(ex),
       weight: bw ? null : (+dw > 0 ? +dw : 20), rest: null, added: true,
     }]);
     setPicker(null);
@@ -2708,6 +2743,21 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew,
     return map;
   })();
   const lastFor = ex => lastLifts[normExercise(ex.name)];
+  // Longest hold for each exercise, any workout (#v4.13.0)
+  const bestHolds = (() => {
+    const map = {};
+    (history || []).forEach(sess => {
+      if (sess.type !== "workout" || !sess.holds) return;
+      sessionExercises(sess, wks).forEach(e => {
+        for (let i = 0; i < e.s; i++) {
+          const v = +sess.holds[e.g + "-" + i];
+          const k = normExercise(e.n);
+          if (v > 0 && !(map[k] >= v)) map[k] = v;
+        }
+      });
+    });
+    return map;
+  })();
   /* Ready for more (#v4.12.0): last time every prescribed set was done at the
      top weight for the full reps — the top of the range, where there is one. */
   const nextWeight = ex => {
@@ -2749,6 +2799,88 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew,
 
   const [tried, setTried] = useState(L.tried || {});   // "gi-si" -> weight put there by "Try"
 
+  /* ── Hold timer (#v4.13.0). One at a time; worked out from timestamps, so it
+     is right again the moment the app comes back from the background. A 3s
+     get-ready, a pip for each of the last 3s, then the set ticks itself. A
+     plain hold keeps counting past the target until tapped; a per-side one
+     runs side two after a 5s switch and logs the shorter side. */
+  const [holds, setHolds] = useState(L.holds || {});   // "gi-si" -> seconds held
+  const [clock, setClock] = useState(null);
+  const clockRef = useRef(null); clockRef.current = clock;
+  const pipRef = useRef("");
+  const [, setTick] = useState(0);
+  const holdDone = (key, secs, rest) => {
+    setHolds(h => ({ ...h, [key]: Math.max(1, Math.round(secs)) }));
+    setChecked(c => (c[key] ? c : { ...c, [key]: true }));
+    if (rest != null && +rest > 0) setRestLeft(+rest);
+  };
+  useEffect(() => {
+    if (!clock) { keepAwake(false); return; }
+    keepAwake(true);
+    const id = setInterval(() => {
+      setTick(t => t + 1);
+      const c = clockRef.current; if (!c) return;
+      const now = Date.now(), el = (now - c.t0) / 1000;
+      const pip = (tag, f, d) => { if (pipRef.current !== tag) { pipRef.current = tag; beep(f, d); } };
+      if (el < 0) { pip(c.side + "r" + Math.ceil(-el), 520, 0.07); return; }
+      if (c.over) { if (el > c.target + 180) setClock(null); return; }
+      if (el < 1) pip(c.side + "go", 990, 0.2);
+      const left = c.target - el;
+      if (left > 0 && left <= 3) pip(c.side + "e" + Math.ceil(left), 660, 0.07);
+      if (left <= 0) {
+        beep(990, 0.5);
+        if (c.each && c.side === 1) setClock({ ...c, side: 2, first: c.target, t0: now + 5000 });
+        else if (c.each) { holdDone(c.key, Math.min(c.first, c.target), c.rest); setClock(null); }
+        else { holdDone(c.key, c.target, c.rest); setClock({ ...c, over: true }); }
+      }
+    }, 200);
+    return () => clearInterval(id);
+  }, [!!clock]);
+  useEffect(() => () => keepAwake(false), []);
+  function tapHold(ex, key, kd) {
+    const c = clockRef.current, now = Date.now();
+    if (c && c.key === key) {
+      const el = (now - c.t0) / 1000;
+      if (c.over) setHolds(h => ({ ...h, [key]: Math.round(el) }));         // stopped after the target
+      else if (el < 0 && c.side === 1) {}                                    // cancelled while getting ready
+      else if (c.each && c.side === 1) { setClock({ ...c, side: 2, first: Math.max(1, el), t0: now + 5000 }); return; }
+      else if (c.each) holdDone(key, Math.min(c.first, el > 0 ? el : c.first), ex.rest);
+      else holdDone(key, el, ex.rest);                                       // stopped early: log what was held
+      setClock(null); return;
+    }
+    haptic(10); beep(440, 0.01, 0.0001);                                     // a tap unlocks sound on iOS
+    pipRef.current = "";
+    setClock({ key, target: kd.secs || 30, each: kd.each || "", side: 1, first: null,
+      t0: now + 3000, over: false, rest: ex.rest });
+  }
+  function holdPill(ex, key, kd, ac) {
+    const c = clock && clock.key === key ? clock : null;
+    const el = c ? (Date.now() - c.t0) / 1000 : 0;
+    const tgt = kd.secs || 30;
+    let tone = "idle", text = tgt + "s" + (kd.each ? " / " + kd.each : ""), pct = 0, lbl = "Start the " + tgt + " second timer";
+    if (c && el < 0) { tone = "run"; text = (c.side === 2 ? "Switch " : "Ready ") + Math.ceil(-el); lbl = "Cancel"; }
+    else if (c && c.over) { tone = "done"; text = clockOf(el) + " held"; pct = 1; lbl = "Stop the timer"; }
+    else if (c) { tone = "run"; pct = Math.min(1, el / c.target);
+      text = (kd.each ? (c.side === 1 ? "1st " : "2nd ") : "") + clockOf(el) + " / " + clockOf(c.target); lbl = "Stop the timer"; }
+    else if (holds[key] != null) { tone = "done"; text = holds[key] + "s" + (kd.each ? " each" : " held"); lbl = "Time this set again"; }
+    const col = tone === "done" ? C.sageDark : tone === "run" ? ac : C.inkMid;
+    return (
+      <button onClick={() => tapHold(ex, key, kd)} aria-label={lbl}
+        style={{minWidth:108,height:34,display:"flex",alignItems:"center",justifyContent:"center",gap:6,
+          padding:"0 10px",borderRadius:17,cursor:"pointer",fontFamily:FONT.ui,fontSize:13,fontWeight:700,
+          fontVariantNumeric:"tabular-nums",color:col,
+          border:"1px solid " + (tone === "done" ? C.sagePale : tone === "run" ? ac : C.line),
+          background:tone === "done" ? C.sageFog
+            : tone === "run" ? "linear-gradient(90deg," + ac + "2E " + pct * 100 + "%," + ac + "12 " + pct * 100 + "%)"
+            : C.surfaceAlt}}>
+        {tone === "idle" && <svg width="9" height="10" viewBox="0 0 9 10" aria-hidden="true"><path d="M0 0L9 5L0 10Z" fill={col} /></svg>}
+        {tone === "run" && !(c && el < 0) && <span aria-hidden="true" style={{width:8,height:8,borderRadius:2,background:col}} />}
+        {tone === "done" && <Ic n="check" sz={12} col={col} sw={2.5} />}
+        {text}
+      </button>
+    );
+  }
+
   // Keep the session safe as it goes; the clock alone is worth a write every 15s
   const finished = useRef(false);
   useEffect(() => {
@@ -2758,9 +2890,9 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew,
     if (!begun) { clearLive(); return; }
     storeJSON(LIVE_KEY, { workoutId, wk: w, date: startedOn, at: new Date().toISOString(),
       state: { removed, setsAdd, addedEx, orderOv, secOv, secOrder, checked, weights,
-               repsLog, note, collapsed, elapsed, tried } });
+               repsLog, note, collapsed, elapsed, tried, holds } });
   }, [removed, setsAdd, addedEx, orderOv, secOv, secOrder, checked, weights, repsLog, note,
-      collapsed, Math.floor(elapsed / 15)]);
+      collapsed, holds, Math.floor(elapsed / 15)]);
 
   // Snapshot the workout as it stands right now — including live add/remove/reorder,
   // added sets, and the weights actually used — as a new saveable workout (#saveas).
@@ -2874,6 +3006,7 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew,
       label:w.label, date:startedOn,
       setsCompleted:doneSets, totalSets,
       durationSecs:elapsed, note, weights:loggedWeights, reps:repsLog, pbs,
+      ...(Object.keys(holds).length ? { holds } : {}),
       ex: allEx.map(e => ({ g: e.gi, n: e.name, s: exSets(e),
         r: e.reps != null ? e.reps : "-", w: e.weight != null ? +e.weight : null })),
       addedExercises: addedEx.map(a => ({ name: a.name, si: a.si, gi: a.gi, sets: a.sets, reps: a.reps, weight: a.weight })),
@@ -3033,7 +3166,10 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew,
                         </div>
                         <div style={{fontSize:11,color:C.inkMuted,marginTop:2,
                           display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
-                          <span>{ex.reps}</span>
+                          <TargetText reps={ex.reps} />
+                          {bestHolds[normExercise(ex.name)] && isTimeKind(exKind(ex.reps).kind) && (
+                            <span style={{color:C.inkSoft}}>{"\u00B7"} best {bestHolds[normExercise(ex.name)]}s</span>
+                          )}
                           {last && ex.weight !== null && (
                             <span style={{color:C.inkSoft}}>
                               {"\u00B7"} last {last.weight}kg
@@ -3083,8 +3219,9 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew,
                     <div style={{display:"flex",flexDirection:"column",gap:6}}>
                       {Array.from({length:exSets(ex)}).map((_, si2) => {
                         const key = ex.gi + "-" + si2;
-                        const target = parseRepsNum(ex.reps);
-                        const isTimed = /\b(sec|min|hold|walk)\b/i.test(String(ex.reps || ""));
+                        const kd = exKind(ex.reps);
+                        const isTimed = isTimeKind(kd.kind);
+                        const target = isTimed ? null : parseRepsNum(ex.reps);
                         const sw = setW(si2);
                         return (
                           <div key={si2} style={{display:"flex",alignItems:"center",gap:8,
@@ -3107,9 +3244,10 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew,
                                 <span style={{fontSize:11,color:C.inkMuted}}>kg</span>
                               </div>
                             )}
-                            {!isTimed && (
+                            {isTimed && holdPill(ex, key, kd, ac)}
+                            {kd.kind !== "time" && (
                               <input value={repsLog[key] != null ? repsLog[key] : ""}
-                                placeholder={target != null ? String(target) : "reps"} inputMode="numeric"
+                                placeholder={target != null ? String(target) : kd.kind === "timeReps" ? "#" : "reps"} inputMode="numeric"
                                 aria-label={"Reps, set " + (si2+1)}
                                 onFocus={e => e.target.select()}
                                 onChange={e => {
@@ -3122,7 +3260,7 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew,
                                   color:checked[key] ? ac : C.inkMid,fontFamily:FONT.ui,outline:"none",
                                   MozAppearance:"textfield"}} />
                             )}
-                            <span style={{fontSize:11,color:C.inkMuted}}>{isTimed ? ex.reps : "reps"}</span>
+                            {kd.kind !== "time" && <span style={{fontSize:11,color:C.inkMuted}}>{kd.kind === "timeReps" ? "done" : "reps"}</span>}
                             <div style={{marginLeft:"auto"}}>
                               <SetBtn num={si2+1} done={!!checked[key]} hue={ac}
                                 onClick={() => toggleSet(key, ex.rest, isTimed ? null : target)} />
@@ -3824,7 +3962,7 @@ function HiitTimer({ open, workout, onClose, onComplete }) {
                     marginBottom:6,color:"#fff",fontSize:13}}>
                     <span>{e.name}</span>
                     <span style={{color:"rgba(255,255,255,0.6)"}}>
-                      {e.reps ? e.reps + (e.weight ? " · " + e.weight + "kg" : "") : ""}
+                      {e.reps ? fmtTarget(e.reps) + (e.weight ? " · " + e.weight + "kg" : "") : ""}
                     </span>
                   </div>
                 ))}
@@ -4640,8 +4778,9 @@ function LiveBuilderSheet({ open, onClose, onSaveWorkout }) {
     const isWarm = ex.equip === "warmup";
     setPicked(p => [...p, {
       ...ex,
-      reps: ex.timed ? "" : (isWarm ? "10" : "12"),
-      time: ex.timed ? (isWarm ? "30" : "30") : "",
+      kind: libKind(ex), hold: String(ex.hold || 3), each: "",
+      reps: isWarm ? "10" : "12",
+      time: "30",
       weightMode: ["db","machine","barbell","kettlebell","band"].includes(ex.equip) ? "weight" : "bodyweight", // weight | bodyweight | na
       weight: ex.equip === "barbell" ? "40" : ex.equip === "machine" ? "20" : ex.equip === "kettlebell" ? "16" : ex.equip === "db" ? "10" : "",
       sets: isWarm ? "1" : "3",
@@ -4667,9 +4806,7 @@ function LiveBuilderSheet({ open, onClose, onSaveWorkout }) {
       const g = (ex.grp || "").trim().toUpperCase();
       let tag = "";
       if (g) { grpCount[g] = (grpCount[g] || 0) + 1; tag = g + grpCount[g]; }
-      const repsStr = ex.timed
-        ? ((ex.time || "30") + " sec")
-        : ((ex.reps || "12") + " reps");
+      const repsStr = targetString({ ...ex, reps: (ex.reps || "12") + " reps" });
       const weight = ex.weightMode === "weight" ? (ex.weight === "" ? null : +ex.weight) : null;
       const namePrefix = tag ? tag + ". " : "";
       return {
@@ -4856,20 +4993,19 @@ function LiveBuilderSheet({ open, onClose, onSaveWorkout }) {
               </div>
               <div style={{display:"flex",gap:7,flexWrap:"wrap",alignItems:"flex-end"}}>
                 {/* Sets */}
+                {/* What it asks for (#v4.13.0) */}
+                <KindPicker kind={ex.kind} onChange={k => updateEx(i,"kind",k)} />
                 <MiniField label="Sets" value={ex.sets} onChange={v => updateEx(i,"sets",v)} w={44} />
-                {/* Reps or Time */}
-                {ex.timed ? (
+                {isTimeKind(ex.kind) && <>
                   <MiniField label="Time (s)" value={ex.time} onChange={v => updateEx(i,"time",v)} w={58} />
-                ) : (
+                  <SideChip each={ex.each} onChange={v => updateEx(i,"each",v)} />
+                </>}
+                {!isTimeKind(ex.kind) && (
                   <MiniField label="Reps" value={ex.reps} onChange={v => updateEx(i,"reps",v)} w={52} />
                 )}
-                {/* Toggle timed/reps */}
-                <button onClick={() => updateEx(i,"timed",!ex.timed)}
-                  style={{background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:8,
-                    padding:"7px 9px",fontSize:11,color:C.inkSoft,cursor:"pointer",
-                    fontFamily:FONT.ui,fontWeight:600,marginBottom:1}}>
-                  {ex.timed ? "↺ reps" : "↺ time"}
-                </button>
+                {ex.kind === "repsHold" && (
+                  <MiniField label="Hold (s)" value={ex.hold} onChange={v => updateEx(i,"hold",v)} w={52} />
+                )}
                 {/* Weight mode + value */}
                 {ex.weightMode === "weight" ? (
                   <span style={{display:"flex",alignItems:"flex-end",gap:4}}>
@@ -5020,14 +5156,10 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
         title: s.title || "", type: s.type || "strength", rounds: s.rounds || null,
         collapsed: !!s.collapsed,
         exercises: (s.exercises || []).map(e => {
-          const t = parseTimed(e.reps);
           return {
             name: e.name || "",
             sets: e.sets != null ? String(e.sets) : "3",
-            timed: t.timed,                       // time-based hold (#time)
-            time: t.timed ? t.time : "30",
-            each: t.each,                          // "side"/"leg"/"arm" qualifier, if any
-            reps: e.reps != null ? String(e.reps) : "-",
+            ...kindFields(e.reps),                 // kind, time, each, hold, reps (#v4.13.0)
             weight: e.weight != null ? String(e.weight) : "",
             rest: e.rest != null ? String(e.rest) : "",
           };
@@ -5066,8 +5198,7 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
     if (!pick) return;
     if (pick.mode === "add") {
       const ne = { name: ex.name, sets: "3",
-        timed: !!ex.timed, time: "30", each: "",
-        reps: ex.timed ? "30 sec" : "10",
+        ...kindFields(libTarget(ex)),
         weight: defaultWeightFor(ex.equip), rest: "60" };
       setSecs(s => s.map((sec, i) => i === pick.si ? { ...sec, exercises: [...sec.exercises, ne] } : sec));
     } else if (pick.mode === "replace") {
@@ -5090,9 +5221,7 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
         exercises: s.exercises.map(e => ({
           name: e.name.trim(),
           sets: parseInt(e.sets, 10) > 0 ? parseInt(e.sets, 10) : 1,
-          reps: e.timed
-            ? ((parseInt(e.time, 10) > 0 ? parseInt(e.time, 10) : 30) + " sec" + (e.each ? " / " + e.each : ""))
-            : ((e.reps == null || e.reps === "") ? "-" : String(e.reps).trim()),
+          reps: targetString(e),
           weight: (e.weight === "" || e.weight == null) ? null : +e.weight,
           rest: (e.rest === "" || e.rest == null) ? null : (parseInt(e.rest, 10) || null),
         })),
@@ -5215,10 +5344,12 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
                     </div>
                   </div>
                   <div style={{display:"flex",gap:7,alignItems:"flex-end",flexWrap:"wrap"}}>
+                    <KindPicker kind={ex.kind} onChange={k => setExField(si, xi, "kind", k)} />
                     <div>{fldLbl("Sets")}{numIn(ex.sets, v => setExField(si, xi, "sets", v), 40)}</div>
-                    {ex.timed ? (
+                    {isTimeKind(ex.kind) ? (<>
                       <div>{fldLbl("Time (s)")}{numIn(ex.time, v => setExField(si, xi, "time", v), 58, "30")}</div>
-                    ) : (
+                      <div>{fldLbl("\u00A0")}<SideChip each={ex.each} onChange={v => setExField(si, xi, "each", v)} /></div>
+                    </>) : (
                       <div>{fldLbl("Reps")}
                         <input value={ex.reps} onChange={e => setExField(si, xi, "reps", e.target.value)}
                           placeholder="-"
@@ -5227,14 +5358,9 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
                             boxSizing:"border-box",textAlign:"center"}} />
                       </div>
                     )}
-                    <div>{fldLbl("\u00A0")}
-                      <button onClick={() => setExField(si, xi, "timed", !ex.timed)}
-                        style={{height:33,padding:"0 9px",borderRadius:8,cursor:"pointer",
-                          border:"1px solid " + C.sageLight,background:C.sageFog,color:C.sageDark,
-                          fontFamily:FONT.ui,fontSize:11,fontWeight:600,whiteSpace:"nowrap"}}>
-                        {ex.timed ? "\u21BA Reps" : "\u21BA Time"}
-                      </button>
-                    </div>
+                    {ex.kind === "repsHold" && (
+                      <div>{fldLbl("Hold s")}{numIn(ex.hold, v => setExField(si, xi, "hold", v), 46, "3")}</div>
+                    )}
                     <div>{fldLbl("kg")}{numIn(ex.weight, v => setExField(si, xi, "weight", v), 52, "\u2013")}</div>
                     <div>{fldLbl("Rest s")}{numIn(ex.rest, v => setExField(si, xi, "rest", v), 52, "def")}</div>
                     <button onClick={() => setPick({ mode: "replace", si, xi })}
@@ -5332,7 +5458,7 @@ function workoutToText(wk) {
     lines.push(sec.title + ":");
     sec.exercises.forEach(ex => {
       let l = ex.name;
-      const reps = ex.reps && ex.reps !== "-" ? ex.reps : null;
+      const reps = ex.reps && ex.reps !== "-" ? fmtTarget(ex.reps) : null;
       if (ex.sets && reps) l += " " + ex.sets + "x" + reps;
       else if (ex.sets && ex.sets > 1) l += " " + ex.sets + "x";
       if (ex.weight != null) l += " " + ex.weight + "kg";
@@ -5370,7 +5496,7 @@ function workoutToShareText(wk) {
       let l = "  \u2022 " + ex.name;
       const bits = [];
       if (ex.sets) bits.push(ex.sets + (ex.sets > 1 ? " sets" : " set"));
-      if (ex.reps && ex.reps !== "-") bits.push(ex.reps);
+      if (ex.reps && ex.reps !== "-") bits.push(fmtTarget(ex.reps));
       if (ex.weight != null) bits.push(ex.weight + "kg");
       if (bits.length) l += " \u2014 " + bits.join(", ");
       lines.push(l);
@@ -5577,7 +5703,7 @@ function WorkoutBuilderSheet({ open, onClose, onSaveWorkout, editWorkout, onDele
                       fontSize:11,color:C.inkMid,padding:"2px 0"}}>
                       <span>{ex.name}</span>
                       <span style={{color:C.inkMuted,flexShrink:0,marginLeft:8}}>
-                        {ex.sets}{"\u00D7"}{ex.reps}{ex.weight ? " @ " + ex.weight + "kg" : ""}
+                        {ex.sets}{"\u00D7"}<TargetText reps={ex.reps} />{ex.weight ? " @ " + ex.weight + "kg" : ""}
                       </span>
                     </div>
                   ))}
@@ -6510,8 +6636,9 @@ function ShareWorkoutSheet({ wk, onClose }) {
                     alignItems:"baseline",padding:"4px 0",gap:10}}>
                     <span style={{fontSize:13,color:C.ink}}>{ex.name}</span>
                     <span style={{fontSize:11,color:C.inkSoft,whiteSpace:"nowrap",flexShrink:0}}>
+                      {isTimeKind(exKind(ex.reps).kind) && <Ic n="timer" sz={10} col={C.inkSoft} sw={2} />}{" "}
                       {[ex.sets ? ex.sets + (ex.sets>1?" sets":" set") : null,
-                        ex.reps && ex.reps !== "-" ? ex.reps : null,
+                        ex.reps && ex.reps !== "-" ? fmtTarget(ex.reps) : null,
                         ex.weight != null ? ex.weight + "kg" : null]
                         .filter(Boolean).join(" \u00B7 ")}
                     </span>
@@ -7334,24 +7461,154 @@ function classifyMuscle(name) {
 // Numeric reps from a reps string ("12 reps", "10-12", "8 / leg" → number; time/effort → null)
 function parseRepsNum(reps) {
   if (typeof reps === "number") return reps;
-  const s = String(reps || "").toLowerCase();
+  const s = String(reps || "").replace(HOLD_RE, "").toLowerCase();
   if (/sec|min|hold|walk|amrap|max|emom|tabata/.test(s)) return null;
   const m = s.match(/(\d+)\s*(?:-\s*(\d+))?/);
   if (!m) return null;
   const lo = +m[1], hi = m[2] ? +m[2] : null;
   return hi ? Math.round((lo + hi) / 2) : lo;
 }
-// Detect a time-based prescription ("30 sec", "20-30 sec / side") and pull out the
-// duration (upper bound of a range) and any per-side/leg qualifier.
+// Detect a time-based prescription ("30 sec", "20-30 sec / side", "5 min") and pull
+// out the duration in seconds (upper bound of a range) and any per-side qualifier.
 function parseTimed(reps) {
-  const s = String(reps || "");
-  if (!/\bsec\b/i.test(s)) return { timed: false, time: "", each: "" };
-  const nums = s.match(/\d+/g) || [];
-  const time = nums.length ? nums[nums.length - 1] : "30";
+  const s = String(reps || "").replace(HOLD_RE, "");
+  const isMin = !/\bsec\b/i.test(s) && /\d\s*min\b/i.test(s);
+  if (!/\bsec\b/i.test(s) && !isMin) return { timed: false, time: "", each: "" };
+  const nums = s.replace(/\+\s*reps\b.*/i, "").match(/\d+/g) || [];
+  const time = nums.length ? String(+nums[nums.length - 1] * (isMin ? 60 : 1)) : "30";
   const each = /\/\s*side/i.test(s) ? "side" : /\/\s*leg/i.test(s) ? "leg"
              : /\/\s*arm/i.test(s) ? "arm" : "";
   return { timed: true, time, each };
 }
+/* ── WHAT AN EXERCISE ASKS FOR (#v4.13.0) ───────────────────────────────────
+   The target string says it all, so lists, history and exports stay readable:
+     "12" / "10 / side"        reps
+     "30 sec" / "30 sec / side" time: a hold or a timed effort, with a timer
+     "40 sec + reps"            time + reps: timed, then note how many you did
+     "4 / side, 3s hold"        reps + hold: count reps, pausing on each one  */
+const HOLD_RE = /,?\s*(\d+)\s*s(?:ec)?\s+hold\b\s*$/i;
+const EX_KINDS = [["reps", "Reps"], ["time", "Time"], ["timeReps", "Time + reps"], ["repsHold", "Reps + hold"]];
+function exKind(reps) {
+  const s = String(reps == null ? "" : reps).trim();
+  const h = s.match(HOLD_RE);
+  if (h) return { kind: "repsHold", hold: +h[1], base: s.replace(HOLD_RE, "").trim() || "10" };
+  const t = parseTimed(s);
+  if (t.timed) return { kind: /\+\s*reps\b/i.test(s) ? "timeReps" : "time", secs: +t.time || 30, each: t.each };
+  return { kind: "reps" };
+}
+const isTimeKind = k => k === "time" || k === "timeReps";
+// Shown wherever a prescription is listed
+function fmtTarget(reps) {
+  const s = String(reps == null ? "" : reps).trim(), k = exKind(s);
+  if (k.kind === "timeReps") return s.replace(/\s*\+\s*reps\b/i, "") + ", count reps";
+  if (k.kind === "repsHold") return k.base + ", hold " + k.hold + "s each rep";
+  return s;
+}
+// The builder's fields back into a target string
+function targetString(k) {
+  const secs = parseInt(k.time, 10) > 0 ? parseInt(k.time, 10) : 30;
+  const t = (secs >= 120 && secs % 60 === 0 ? secs / 60 + " min" : secs + " sec") + (k.each ? " / " + k.each : "");
+  const r = k.reps == null || String(k.reps).trim() === "" ? "-" : String(k.reps).trim();
+  if (k.kind === "time") return t;
+  if (k.kind === "timeReps") return t + " + reps";
+  if (k.kind === "repsHold") return (r === "-" ? "10" : r) + ", "
+    + (parseInt(k.hold, 10) > 0 ? parseInt(k.hold, 10) : 3) + "s hold";
+  return r;
+}
+// Builder fields from a target string
+function kindFields(reps) {
+  const k = exKind(reps);
+  return { kind: k.kind, time: k.secs ? String(k.secs) : "30", each: k.each || "",
+    hold: k.hold ? String(k.hold) : "3",
+    reps: k.kind === "repsHold" ? k.base : isTimeKind(k.kind) ? "10" : (reps == null ? "-" : String(reps)) };
+}
+// A library exercise's default kind and target
+const libKind = ex => ex.hold ? "repsHold" : ex.timed ? (ex.count ? "timeReps" : "time") : "reps";
+const libTarget = ex => targetString({ kind: libKind(ex), reps: "10", time: "30", hold: ex.hold });
+
+/* Which exercises are timed, counted or paused, decided once from the name
+   where the target doesn't already say (#v4.13.0). Applied to the built-in
+   workouts at load and, by migration 8, to workouts already saved. */
+const COUNT_RE = /burpee|mountain climber|jumping jack|star jump|high knee|squat jump|jump squat|tuck jump|push-?ups?\b|plank jack|shoulder tap|skater|jump rope|skipping/i;
+function fixTarget(name, reps, secType, opts) {
+  let n = String(name || ""), r = reps == null ? "-" : String(reps).trim(), moved = false;
+  const suf = n.match(/\s+(secs?|reps)$/i);              // "Side Planks sec" (an old import)
+  if (suf) {
+    n = n.slice(0, suf.index);
+    if (/^sec/i.test(suf[1]) && !/\b(sec|min)\b/i.test(r) && /\d/.test(r)) { r = r + " sec"; moved = true; }
+  }
+  if (/^(-|walk)?$/i.test(r)) {
+    if (/farmer|carr(y|ies)/i.test(n)) r = "30 sec" + (/single|one.?arm/i.test(n) ? " / side" : "");
+    else if (/isometric/i.test(n)) r = "10 sec";
+    else if (/bird.?dog/i.test(n)) r = "4 / side";
+  }
+  if (!HOLD_RE.test(r) && !/\b(sec|min)\b/i.test(r) && /\d/.test(r)) {
+    if (/bird.?dog/i.test(n)) r += ", 3s hold";
+    else if (/dead.?bugs?\b/i.test(n)) r += ", 2s hold";
+  }
+  if (!(opts && opts.history) && exKind(r).kind === "time" && COUNT_RE.test(n)
+      && !/warm|cool|mobil/i.test(secType || "")) r += " + reps";
+  return { name: n, reps: r, moved };
+}
+function fixBuiltIns() {
+  Object.values(WORKOUTS).forEach(w => (w.sections || []).forEach(sec => (sec.exercises || []).forEach(e => {
+    const f = fixTarget(e.name, e.reps, sec.type); e.name = f.name; e.reps = f.reps;
+  })));
+  EXERCISE_LIBRARY.forEach(e => {
+    if (/bird dog/i.test(e.name)) e.hold = 3;
+    else if (/dead bug/i.test(e.name)) e.hold = 2;
+    if (e.timed && COUNT_RE.test(e.name)) e.count = true;
+  });
+}
+
+/* The hold timer uses beep() from the HIIT timer. iOS plays sound only after a
+   tap, the silent switch mutes it, and a web app cannot vibrate. */
+// Keep the screen on while a hold runs, where the browser allows it
+let WAKE = null;
+function keepAwake(on) {
+  try {
+    if (on && !WAKE && navigator.wakeLock) {
+      navigator.wakeLock.request("screen").then(l => { WAKE = l; }).catch(() => {});
+    } else if (!on && WAKE) { WAKE.release().catch(() => {}); WAKE = null; }
+  } catch (e) {}
+}
+// The prescription with a timer mark on anything timed
+function TargetText({ reps, col }) {
+  const k = exKind(reps);
+  return (
+    <span style={{display:"inline-flex",alignItems:"center",gap:3,color:col}}>
+      {isTimeKind(k.kind) && <Ic n="timer" sz={11} col={col || C.inkMuted} sw={2} />}
+      {fmtTarget(reps)}
+    </span>
+  );
+}
+// Four-way choice of what an exercise asks for, used by both builders
+function KindPicker({ kind, onChange }) {
+  return (
+    <div role="group" aria-label="Exercise type" style={{display:"flex",gap:3,background:C.surfaceAlt,
+      borderRadius:9,padding:3,width:"100%",boxSizing:"border-box"}}>
+      {EX_KINDS.map(([k, lbl]) => (
+        <button key={k} onClick={() => { haptic(6); onChange(k); }} aria-pressed={kind === k}
+          style={{flex:1,padding:"6px 0",border:"none",cursor:"pointer",borderRadius:7,
+            fontFamily:FONT.ui,fontSize:11,fontWeight:600,whiteSpace:"nowrap",
+            background:kind === k ? C.surface : "transparent",
+            color:kind === k ? C.ink : C.inkMuted,
+            boxShadow:kind === k ? "0 1px 3px " + C.shadow : "none"}}>{lbl}</button>
+      ))}
+    </div>
+  );
+}
+function SideChip({ each, onChange }) {
+  return (
+    <button onClick={() => onChange(each ? "" : "side")} aria-pressed={!!each}
+      style={{height:33,padding:"0 9px",borderRadius:8,cursor:"pointer",whiteSpace:"nowrap",
+        border:"1px solid " + (each ? C.sageLight : C.line),background:each ? C.sageFog : C.surfaceAlt,
+        color:each ? C.sageDark : C.inkSoft,fontFamily:FONT.ui,fontSize:11,fontWeight:600}}>
+      {each ? "Per " + each : "Per side?"}
+    </button>
+  );
+}
+
 // Monday-based ISO week start for a YYYY-MM-DD date
 function weekStartISO(dateISO) {
   const d = new Date(dateISO + "T12:00:00");
@@ -7719,6 +7976,23 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       if (rec.kg > -Infinity) out[bestExerciseName(rec.variants)] = rec.kg;
     });
     return out;
+  })();
+  // Longest timed holds, from the timer (#v4.13.0)
+  const holdPrs = (() => {
+    const byKey = {};
+    workouts.forEach(wk => {
+      if (!wk.holds) return;
+      const names = {};
+      sessionExercises(wk, wks).forEach(e => { names[e.g] = e.n; });
+      Object.entries(wk.holds).forEach(([k, v]) => {
+        const name = names[+String(k).split("-")[0]], key = name && normExercise(name);
+        if (!key || !(+v > 0)) return;
+        const rec = byKey[key] || (byKey[key] = { s: 0, variants: [] });
+        if (rec.variants.indexOf(name) < 0) rec.variants.push(name);
+        rec.s = Math.max(rec.s, +v);
+      });
+    });
+    return Object.values(byKey).map(r => [bestExerciseName(r.variants), r.s]).sort((a, b) => b[1] - a[1]);
   })();
 
   // ── Last 7 days: which activity kinds happened each day (for in-bar icons) ──
@@ -8687,7 +8961,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         );
       })}
 
-      {Object.keys(prs).length > 0 && (
+      {(Object.keys(prs).length > 0 || holdPrs.length > 0) && (
         <div>
           <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,
             textTransform:"uppercase",letterSpacing:"0.1em",
@@ -8737,6 +9011,36 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               );
             });
           })()}
+          {holdPrs.length > 0 && (
+            <Card style={{padding:0,marginBottom:6,overflow:"hidden"}}>
+              <button onClick={() => { haptic(6); setPrOpen(o => ({ ...o, __holds: !o.__holds })); }}
+                style={{width:"100%",background:"none",border:"none",cursor:"pointer",
+                  fontFamily:FONT.ui,padding:"12px 15px",display:"flex",alignItems:"center",
+                  gap:10,textAlign:"left"}}>
+                <Ic n="timer" sz={12} col={C.sky} sw={2} />
+                <span style={{flex:1,minWidth:0}}>
+                  <span style={{display:"block",fontSize:14,fontWeight:600,color:C.ink}}>Longest holds</span>
+                  <span style={{display:"block",fontSize:11,color:C.inkMuted,marginTop:1}}>
+                    {holdPrs.length} {holdPrs.length === 1 ? "exercise" : "exercises"}, timed in the app
+                    {!prOpen.__holds && " \u00B7 top " + holdPrs[0][1] + "s"}
+                  </span>
+                </span>
+                <span style={{transform:"rotate(" + (prOpen.__holds ? 180 : 0) + "deg)",transition:"transform 0.22s",
+                  display:"flex"}}>
+                  <Ic n="chevron" sz={14} col={C.inkMuted} />
+                </span>
+              </button>
+              {prOpen.__holds && holdPrs.map(([n, v]) => (
+                <div key={n} style={{display:"flex",justifyContent:"space-between",alignItems:"center",
+                  gap:10,padding:"10px 15px 10px 34px",borderTop:"1px solid " + C.lineSoft}}>
+                  <span style={{fontSize:13,color:C.ink,minWidth:0}}>{n}</span>
+                  <span style={{fontSize:13,fontWeight:700,color:C.sky,whiteSpace:"nowrap"}}>
+                    {v >= 60 ? clockOf(v) : v + "s"}
+                  </span>
+                </div>
+              ))}
+            </Card>
+          )}
         </div>
       )}
 
@@ -11461,6 +11765,7 @@ function Tutorial({ firstName, setTab, onClose }) {
   );
 }
 
+fixBuiltIns();
 runMigrations();
 // The monthly reminder counts from the last backup, or from the first launch that could record one
 const BACKUP_KEY = "logit_v1_backup";

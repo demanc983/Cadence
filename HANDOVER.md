@@ -19,7 +19,7 @@ Read this before changing anything. The owner (Christopher) edits and tests
   GitHub Pages deploys `main` on push.
 
 ## How to ship a change
-1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.12.0**).
+1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.13.0**).
 2. Type-check it (e.g. `tsc --noEmit --jsx react-jsx --allowJs` with React types;
    errors like TS2304 "cannot find name" or syntax errors TS1xxx must be zero).
 3. Check no React hook (`useState`/`useEffect`/`useRef`/`usePersist`) runs after
@@ -62,7 +62,9 @@ Read this before changing anything. The owner (Christopher) edits and tests
 - `logit_v1_backup` — `{since, at, snooze}` for the monthly backup reminder.
 - Write through `storeJSON()`: it records failed writes in `UNSAVED`, which drives
   the "couldn't be saved" notice and is folded into backups.
-- Schema version 7 (migrations in the app). 7 added `ex` to past sessions, using
+- Schema version 8 (migrations in the app). 8 classified saved exercises and
+  cleared reps logged against old "… sec" exercises (they were auto-filled seconds).
+- Schema version 7 note: 7 added `ex` to past sessions, using
   stored records and set counts to work out which version of a workout each one
   was logged against (`labelPastWorkouts`). `runMigrations()` is called just above
   `App`, so migrations can use any const in the file.
@@ -96,6 +98,17 @@ Read this before changing anything. The owner (Christopher) edits and tests
   bar. A set ticked at the weight showing is logged at that weight. "Try Xkg"
   appears when every prescribed set hit the top of the rep range last time;
   a suggested weight on an unticked set is not logged.
+- **Exercise types** (v4.13.0): the target string says what an exercise asks for —
+  `"12"` reps, `"30 sec[ / side]"` time, `"40 sec + reps"` time then a count,
+  `"4 / side, 3s hold"` reps with a pause. Read it with `exKind()`, show it with
+  `fmtTarget()`/`<TargetText>`, build it with `targetString()`. Both builders have
+  a four-way `KindPicker`. `fixTarget()` decides unclear ones by name; it runs on
+  the built-ins at load and migration 8 applied it to saved workouts.
+- **Hold timer**: time exercises get a start button per set (3s get-ready, pips,
+  auto-tick, keeps counting past the target until tapped; per-side runs side two
+  after a 5s switch and logs the shorter side). Seconds go in `session.holds`
+  (`"gi-si" -> s`); Stats shows Longest holds. iOS: sound only after a tap and
+  muted by the silent switch; no vibration; wake lock where supported.
 - **5K and 10K progress** (Stats, Running): best per month vs target, same rules
   as the records.
 - **Train:** Cardio / Strength / Mobility / Other sections, none selected on
