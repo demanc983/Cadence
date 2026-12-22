@@ -9,6 +9,7 @@ Read this before changing anything. The owner (Christopher) edits and tests
   **precompiled** to plain JS at build time (`<script id="cadence-app">`), so the
   phone no longer downloads Babel or compiles on launch. Also holds the boot
   screen, a global error handler and a `cadence-build` id (hash of the source).
+- `tools/test/` — data-free unit and browser tests (see its README).
 - `tools/build.py` — rebuilds index.html from the TSX:
   `python3 tools/build.py fitness_app.tsx index.html index.html`
   Compiles with esbuild (PATH, `$ESBUILD`, or global npm folders; target
@@ -22,12 +23,14 @@ Read this before changing anything. The owner (Christopher) edits and tests
   GitHub Pages deploys `main` on push.
 
 ## How to ship a change
-1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.15.0**).
+1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.16.0**).
 2. Type-check it (e.g. `tsc --noEmit --jsx react-jsx --allowJs` with React types;
    errors like TS2304 "cannot find name" or syntax errors TS1xxx must be zero).
 3. Check no React hook (`useState`/`useEffect`/`useRef`/`usePersist`) runs after
    an early `return` in any component — that has caused white screens before.
-4. Render the screens you touched in light and dark mode to check they don't
+4. Run the committed tests (synthetic data only; see `tools/test/README.md`):
+   `bash tools/test/build_test.sh && node tools/test/unit.cjs && python3 tools/test/ui.py && python3 tools/test/ui.py --dark`.
+   Add a case to `unit.cjs` for any new migration. Then render the screens you touched in light and dark mode to check they don't
    crash (e.g. server-render with React 19, or Playwright on index.html).
    Seed with real data from the owner's backup .json if he attaches one.
 5. Rebuild index.html with `tools/build.py`, commit both files, push, and confirm
@@ -65,7 +68,10 @@ Read this before changing anything. The owner (Christopher) edits and tests
 - `logit_v1_backup` — `{since, at, snooze}` for the monthly backup reminder.
 - Write through `storeJSON()`: it records failed writes in `UNSAVED`, which drives
   the "couldn't be saved" notice and is folded into backups.
-- Schema version 9 (migrations in the app). 9 gave each exercise one spelling
+- Schema version 10 (migrations in the app). 10 deletes `logit_v1_health_sync`
+  (a "last sync" record nothing read). History-file import still uses
+  `applyHealthSync` — keep it.
+- Schema 9 note: 9 gave each exercise one spelling
   (records' choice) in saved workouts and history; bracketed notes left alone.
 - Schema version 8 note: 8 classified saved exercises and
   cleared reps logged against old "… sec" exercises (they were auto-filled seconds).
@@ -124,6 +130,17 @@ Read this before changing anything. The owner (Christopher) edits and tests
 - **One workout builder** (v4.15.0): "Build from exercise library" opens
   `WorkoutEditorSheet` on a blank workout (`_new`), with folder picker and
   share-code paste. Supersets are sections. The old LiveBuilder code is gone.
+- **Add from screenshot** (`WorkoutBuilderSheet`): screenshot + typed lines
+  (`buildWkSections`, then `fixTarget`), then "Review →" opens the same
+  `WorkoutEditorSheet` with a `_new` workout to name, file and check. It no
+  longer edits existing workouts (`workoutToText` is gone).
+- **Stats Goals card:** 5K, 10K, VO2 max targets plus "Rings this week"
+  (closed / active weekly goals from Settings). The old Sessions / week target
+  was removed; `profile.targets.perWeek` may linger in old data, unused.
+- **Personal records** show the date each was first set (`prDates`; holds carry
+  a third tuple element).
+- **Weekly volume** (Stats, Training) filters by body part (`classifyMuscle`;
+  chips only for parts with volume in the 10 weeks shown).
 - **5K and 10K progress** (Stats, Running): best per month vs target, same rules
   as the records.
 - **Train:** Cardio / Strength / Mobility / Other sections, none selected on

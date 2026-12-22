@@ -783,7 +783,6 @@ const FOLDERS = [
 ];
 const FOLDER_IDS = FOLDERS.map(f => f.id);
 const CARDIO_IDS = FOLDERS.filter(f => f.cardio).map(f => f.id);
-const sectionOf  = id => (FOLDERS.find(f => f.id === id) || {}).section || "strength";
 // Any workout without a recognised group falls into "full"
 function workoutGroup(wk) {
   return (wk.group && FOLDER_IDS.includes(wk.group)) ? wk.group : "full";
@@ -1080,7 +1079,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.15.0";
+const APP_VERSION = "v4.16.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -1115,10 +1114,13 @@ function useDevice() {
   return d;
 }
 
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 const SCHEMA_KEY = "logit_v1_schema";
 // MIGRATIONS[n] upgrades localStorage from shape (n-1) -> n. Add as needed.
 const MIGRATIONS = {
+  /* 10 — drop the "last Health sync" record (#v4.16.0): written on every
+     import since the shortcut sync was removed in v4.4.0, and never read. */
+  10: (ls) => { ls.removeItem(HEALTH_SYNC_KEY); },
   /* 9 — one spelling per exercise (#v4.15.0). Names the app already treats as
      the same exercise ("Cat Cow"/"Cat-Cow", "DB Pullover"/"DB Pullovers",
      "Dumbbell Rows / arm"/"DB Row") take the spelling the records show, in
@@ -3330,29 +3332,6 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew,
   );
 }
 
-/* ============================================================
-   IMAGE COMPRESSION UTILITY
-   Resizes + compresses before sending to API.
-   iPhone screenshots are 3-5MB — this brings them to ~80KB.
-============================================================ */
-function compressImage(dataUrl, maxWidth=1200, quality=0.75) {
-  return new Promise(resolve => {
-    const img = new Image();
-    img.onload = () => {
-      const scale = Math.min(1, maxWidth / img.width);
-      const w = Math.round(img.width  * scale);
-      const h = Math.round(img.height * scale);
-      const canvas = document.createElement('canvas');
-      canvas.width = w; canvas.height = h;
-      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-      const compressed = canvas.toDataURL('image/jpeg', quality);
-      const b64 = compressed.split(',')[1];
-      resolve(b64);
-    };
-    img.onerror = () => resolve(dataUrl.split(',')[1]); // fallback: use original
-    img.src = dataUrl;
-  });
-}
 
 /* ============================================================
    STRAVA RUN SCANNER — reads a Strava activity screenshot
@@ -3810,7 +3789,6 @@ function HiitTimer({ open, workout, onClose, onComplete }) {
           return r - 1;
         }
         // phase boundary
-        const cur = phases.current[idx];
         const next = phases.current[idx + 1];
         if (next) {
           // signal: work→rest lower tone, →work higher tone
@@ -3832,9 +3810,7 @@ function HiitTimer({ open, workout, onClose, onComplete }) {
   if (!open || !cfg) return null;
 
   const cur = phases.current[idx] || { kind: "prep", sec: 0, label: "" };
-  const total = phases.current.length;
   const workPhases = phases.current.filter(p => p.kind === "work").length;
-  const workDoneCount = phases.current.slice(0, idx + 1).filter(p => p.kind === "work").length;
   const mm = Math.floor(remain / 60), ss = remain % 60;
   const timeStr = (cfg.mode === "amrap" || remain >= 60)
     ? mm + ":" + pad2(ss) : String(ss);
@@ -4498,7 +4474,6 @@ function HiitBuilderSheet({ open, onClose, onSaveWorkout, onStartPreview }) {
 
   // Live summary of total time
   const totalSec = (() => {
-    const ex = picked.length || 1;
     if (mode === "tabata") return ((workSec + restSec) * rounds * sets);
     if (mode === "emom")   return (workSec * rounds);
     return (rounds * 60); // amrap cap
@@ -5091,23 +5066,6 @@ function buildWkSections(text) {
   return secs.filter(s => s.exercises.length > 0);
 }
 
-// Serialize a workout's sections back into editable text (inverse of buildWkSections)
-function workoutToText(wk) {
-  if (!wk || !wk.sections) return "";
-  const lines = [];
-  (wk.sections || []).forEach(sec => {
-    lines.push(sec.title + ":");
-    sec.exercises.forEach(ex => {
-      let l = ex.name;
-      const reps = ex.reps && ex.reps !== "-" ? fmtTarget(ex.reps) : null;
-      if (ex.sets && reps) l += " " + ex.sets + "x" + reps;
-      else if (ex.sets && ex.sets > 1) l += " " + ex.sets + "x";
-      if (ex.weight != null) l += " " + ex.weight + "kg";
-      lines.push(l);
-    });
-  });
-  return lines.join("\n");
-}
 
 // A clean human-readable plan to send to someone WITHOUT the app (message/email/etc)
 function workoutToShareText(wk) {
@@ -5195,40 +5153,18 @@ function decodeWorkout(code) {
   } catch (e) { return null; }
 }
 
-function WorkoutBuilderSheet({ open, onClose, onSaveWorkout, editWorkout, onDeleteWorkout }) {
-  const isEdit = !!editWorkout;
+/* "Add from screenshot" (#v4.16.0): type the plan with the screenshot in
+   view, then it opens in the workout editor to name, file and check — the
+   same editor as Build and Edit, so there is one set of controls. */
+function WorkoutBuilderSheet({ open, onClose, onSaveWorkout }) {
   const [preview, setPreview] = useState(null);
-  const [name,    setName]    = useState("");
-  const [emoji,   setEmoji]   = useState("💪");
-  const [group,   setGroup]   = useState("full");
   const [text,    setText]    = useState("");
-  const [saved,   setSaved]   = useState(false);
-  const [seeded,  setSeeded]  = useState(null); // tracks which editWorkout we've loaded
+  const [review,  setReview]  = useState(null);     // the parsed workout, in the editor
   const fileRef = useRef(null);
-
-  // When opened to edit a workout, prefill the fields once
-  useEffect(() => {
-    if (open && editWorkout && seeded !== editWorkout.id) {
-      setName(editWorkout.label || "");
-      setEmoji(editWorkout.emoji || "💪");
-      setGroup(editWorkout.group || "full");
-      setText(workoutToText(editWorkout));
-      setSeeded(editWorkout.id);
-    }
-    if (open && !editWorkout && seeded !== null) {
-      // opened fresh for a new workout — clear any prior edit seed
-      setSeeded(null);
-    }
-  }, [open, editWorkout]);
+  useEffect(() => { if (!open) { setPreview(null); setText(""); setReview(null); } }, [open]);
 
   const secs  = buildWkSections(text);
   const exCnt = secs.reduce((a, s) => a + s.exercises.length, 0);
-  const ready = name.trim().length > 0 && exCnt > 0;
-
-  function reset() {
-    setPreview(null); setName(""); setEmoji("💪"); setGroup("full"); setText(""); setSaved(false); setSeeded(null);
-  }
-  function handleClose() { reset(); onClose(); }
 
   function handleFile(file) {
     if (!file) return;
@@ -5236,144 +5172,69 @@ function WorkoutBuilderSheet({ open, onClose, onSaveWorkout, editWorkout, onDele
     r.onload = e => setPreview(e.target.result);
     r.readAsDataURL(file);
   }
-
-  function handleSave() {
-    if (!ready) return;
-    const folder = FOLDERS.find(f => f.id === group) || FOLDERS[2];
-    onSaveWorkout({
-      id: isEdit ? editWorkout.id : "custom_" + Date.now(),
-      label: name.trim(),
-      emoji, tag: isEdit ? (editWorkout.tag || "Custom") : "Custom", group, hue: folder.hue,
-      sections: secs,
-    });
-    setSaved(true);
-    setTimeout(() => { reset(); onClose(); }, 1200);
+  function toEditor() {
+    if (!exCnt) return;
+    haptic(8);
+    setReview({ _new: Date.now(), id: null, label: "", group: "full", emoji: "\uD83D\uDCAA", tag: "Custom",
+      sections: secs.map(sec => ({ ...sec, exercises: sec.exercises.map(e => {
+        const f = fixTarget(e.name, e.reps, sec.type);           // timed / held / counted, as everywhere
+        return { ...e, name: f.name, reps: f.reps === "-" ? "" : f.reps };   // "-" = not typed
+      }) })) });
   }
 
+  if (review) {
+    return <WorkoutEditorSheet open={open} onClose={onClose} editWorkout={review} onSaveWorkout={onSaveWorkout} />;
+  }
   return (
-    <Sheet open={open} onClose={handleClose} title={isEdit ? "Edit Workout" : "Add a Workout"}>
-      {saved ? (
-        <div className="pi" style={{textAlign:"center",padding:"32px 0"}}>
-          <div style={{margin:"0 auto 14px",width:72,height:72,borderRadius:24,background:C.sageFog,display:"flex",alignItems:"center",justifyContent:"center"}}><Ic n="check" sz={34} col={C.sageDark} sw={2.6} /></div>
-          <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark}}>
-            Workout saved!
-          </div>
-          <div style={{fontSize:12,color:C.inkMuted,marginTop:6}}>
-            It now appears on your Train tab
-          </div>
-        </div>
-      ) : (
-        <div>
-          {/* Screenshot — stays visible while you type */}
-          <div onClick={() => fileRef.current && fileRef.current.click()}
-            style={{border:"2px dashed " + (preview ? C.sky : C.line),
-              borderRadius:14,padding:preview ? "6px" : "16px",
-              textAlign:"center",cursor:"pointer",
-              background:preview ? "#EDF3F8" : C.surfaceAlt,marginBottom:14,
-              display:"flex",alignItems:"center",justifyContent:"center",minHeight:56}}>
-            {preview
-              ? <img src={preview} alt="plan"
-                  style={{maxWidth:"100%",maxHeight:150,borderRadius:9,objectFit:"contain"}} />
-              : <div style={{fontSize:12,color:C.inkSoft}}>
-                  {"📸"} <strong>Add a screenshot of your plan</strong> (optional)
-                  <div style={{fontSize:11,color:C.inkMuted,marginTop:3}}>
-                    It stays on screen while you type the exercises below
-                  </div>
-                </div>}
-          </div>
-          <input ref={fileRef} type="file" accept="image/*" style={{display:"none"}}
-            onChange={e => e.target.files && e.target.files[0] && handleFile(e.target.files[0])} />
-
-          {/* Name */}
-          <Field label="Workout name" value={name} onChange={setName}
-            placeholder="e.g. Full Body Strength" />
-
-          {/* Folder picker */}
-          <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,
-            textTransform:"uppercase",letterSpacing:"0.09em",marginBottom:8}}>
-            Save to folder
-          </div>
-          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:16}}>
-            {FOLDERS.map(f => (
-              <button key={f.id} onClick={() => setGroup(f.id)}
-                style={{display:"flex",alignItems:"center",gap:9,padding:"10px 12px",
-                  borderRadius:12,cursor:"pointer",fontFamily:FONT.ui,textAlign:"left",
-                  background:group === f.id ? f.hue + "1A" : C.surfaceAlt,
-                  border:"1.5px solid " + (group === f.id ? f.hue : C.line)}}>
-                <ActIcon kind={folderIconKind(f.id)} sz={17} />
-                <span style={{fontSize:12,fontWeight:600,
-                  color:group === f.id ? C.ink : C.inkSoft}}>{f.label}</span>
-              </button>
-            ))}
-          </div>
-
-          {/* Exercise lines */}
-          <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,
-            textTransform:"uppercase",letterSpacing:"0.09em",marginBottom:5}}>
-            Exercises {"\u00B7"} one per line
-          </div>
-          <div style={{background:C.surfaceAlt,borderRadius:10,padding:"8px 12px",
-            marginBottom:8,fontSize:11,color:C.inkMuted,lineHeight:1.7,
-            fontFamily:"monospace",whiteSpace:"pre"}}>
-{"Warm Up:\nCat Cow\nSuperset 1:\nLat Pulldown 3x10 68kg\nDepth Drops 3x5"}
-          </div>
-          <textarea value={text} onChange={e => setText(e.target.value)}
-            placeholder={"Section name:\nExercise  sets x reps  weight kg"}
-            style={{width:"100%",background:C.surfaceAlt,
-              border:"1.5px solid " + (exCnt ? C.sage : C.line),
-              borderRadius:13,padding:"11px 13px",fontSize:13,color:C.ink,
-              resize:"vertical",minHeight:120,outline:"none",
-              fontFamily:"monospace",lineHeight:1.7,boxSizing:"border-box",
-              marginBottom:10}} />
-
-          {/* Live preview */}
-          {exCnt > 0 && (
-            <div style={{background:C.sageFog,borderRadius:13,
-              border:"1px solid " + C.sagePale,padding:"10px 14px",marginBottom:14}}>
-              <div style={{fontSize:11,fontWeight:700,color:C.sage,
-                textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:7}}>
-                {"\u2713"} {exCnt} exercises {"\u00B7"} {secs.length} section{secs.length > 1 ? "s" : ""}
-              </div>
-              {secs.map((s, si) => (
-                <div key={si} style={{marginBottom:si < secs.length - 1 ? 8 : 0}}>
-                  <div style={{fontSize:11,fontWeight:700,color:C.ink,marginBottom:3}}>
-                    {s.title}
-                  </div>
-                  {s.exercises.map((ex, ei) => (
-                    <div key={ei} style={{display:"flex",justifyContent:"space-between",
-                      fontSize:11,color:C.inkMid,padding:"2px 0"}}>
-                      <span>{ex.name}</span>
-                      <span style={{color:C.inkMuted,flexShrink:0,marginLeft:8}}>
-                        {ex.sets}{"\u00D7"}<TargetText reps={ex.reps} />{ex.weight ? " @ " + ex.weight + "kg" : ""}
-                      </span>
-                    </div>
-                  ))}
+    <Sheet open={open} onClose={onClose} title="Add from a screenshot">
+      <div>
+        {/* Screenshot — stays visible while you type */}
+        <div onClick={() => fileRef.current && fileRef.current.click()}
+          style={{border:"2px dashed " + (preview ? C.sky : C.line),
+            borderRadius:14,padding:preview ? "6px" : "16px",
+            textAlign:"center",cursor:"pointer",
+            background:preview ? C.surfaceAlt : C.surfaceAlt,marginBottom:14,
+            display:"flex",alignItems:"center",justifyContent:"center",minHeight:56}}>
+          {preview
+            ? <img src={preview} alt="plan"
+                style={{maxWidth:"100%",maxHeight:190,borderRadius:9,objectFit:"contain"}} />
+            : <div style={{fontSize:12,color:C.inkSoft}}>
+                <strong>Add a screenshot of your plan</strong> (optional)
+                <div style={{fontSize:11,color:C.inkMuted,marginTop:3}}>
+                  It stays on screen while you type the exercises below
                 </div>
-              ))}
-            </div>
-          )}
-
-          <div style={{display:"flex",gap:10}}>
-            {isEdit && onDeleteWorkout ? (
-              <Btn label="Delete" onClick={() => { onDeleteWorkout(editWorkout.id); reset(); onClose(); }}
-                style={{flex:1}} />
-            ) : (
-              <Btn label="Cancel" onClick={handleClose} style={{flex:1}} />
-            )}
-            <Btn label={isEdit ? "Save Changes" : "Save Workout"} onClick={handleSave} primary disabled={!ready}
-              style={{flex:2}} icon="dumbbell" />
-          </div>
-          {isEdit && (
-            <div style={{textAlign:"center",marginTop:10}}>
-              <button onClick={handleClose}
-                style={{background:"none",border:"none",color:C.inkMuted,
-                  fontSize:12,cursor:"pointer",fontFamily:FONT.ui}}>
-                Cancel
-              </button>
-            </div>
-          )}
+              </div>}
         </div>
-      )}
+        <input ref={fileRef} type="file" accept="image/*" style={{display:"none"}}
+          onChange={e => e.target.files && e.target.files[0] && handleFile(e.target.files[0])} />
+
+        <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,
+          textTransform:"uppercase",letterSpacing:"0.09em",marginBottom:5}}>
+          Exercises {"\u00B7"} one per line
+        </div>
+        <div style={{background:C.surfaceAlt,borderRadius:10,padding:"8px 12px",
+          marginBottom:8,fontSize:11,color:C.inkMuted,lineHeight:1.7,
+          fontFamily:"monospace",whiteSpace:"pre"}}>
+{"Warm Up:\nCat Cow\nSuperset 1:\nLat Pulldown 3x10 68kg\nPlank 3x30 sec"}
+        </div>
+        <textarea value={text} onChange={e => setText(e.target.value)}
+          placeholder={"Section name:\nExercise  sets x reps  weight kg"}
+          style={{width:"100%",background:C.surfaceAlt,
+            border:"1.5px solid " + (exCnt ? C.sage : C.line),
+            borderRadius:13,padding:"11px 13px",fontSize:13,color:C.ink,
+            resize:"vertical",minHeight:140,outline:"none",
+            fontFamily:"monospace",lineHeight:1.7,boxSizing:"border-box",
+            marginBottom:10}} />
+        <div style={{fontSize:12,color:exCnt ? C.sageDark : C.inkMuted,marginBottom:14}}>
+          {exCnt ? exCnt + " exercise" + (exCnt === 1 ? "" : "s") + " in " + secs.length
+            + " section" + (secs.length === 1 ? "" : "s") + ". Next, name it and check each one."
+            : "Nothing read yet."}
+        </div>
+        <div style={{display:"flex",gap:10}}>
+          <Btn label="Cancel" onClick={onClose} style={{flex:1}} />
+          <Btn label={"Review \u2192"} onClick={toEditor} primary disabled={!exCnt} style={{flex:2}} />
+        </div>
+      </div>
     </Sheet>
   );
 }
@@ -6105,7 +5966,6 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
             const hasCycle    = daySessions.some(s => actCfg(s) === ACT.cycle);
             const hasSwim     = daySessions.some(s => actCfg(s) === ACT.swim);   // #v4.8.0
             const hasOther    = daySessions.some(s => actCfg(s) === ACT.other);  // #v4.8.2
-            const hasStats    = daySessions.some(s => s.type === "stats");
             const active      = daySessions.length > 0;
             return (
               <button key={d} onClick={() => setSel(iso)}
@@ -6524,7 +6384,6 @@ function TrainScreen({ onStart, sessions, onAddWorkout, onDeleteWorkout, wks, hi
   function WorkoutRow({ wk }) {
     const cnt  = workoutSessions.filter(s => s.workoutId === wk.id).length;
     const last = workoutSessions.filter(s => s.workoutId === wk.id).slice(-1)[0];
-    const isCustom = typeof wk.id === "string" && wk.id.startsWith("custom_");
     const [menu, setMenu] = useState(false);
     const [confirmDel, setConfirmDel] = useState(false);
     const [rowSend, setRowSend] = useState("");       // .workout result (#v4.9.5)
@@ -7362,11 +7221,10 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const [showRideRecords, setShowRideRecords] = useState(false);  // #v4.6.5
   const [why, setWhy] = useState(null);                           // #v4.8.0
   const [showYear, setShowYear] = useState(false);                // #v4.8.1
-  const [raceId, setRaceId] = useState("5k");                     // 5k | 10k progress chart (#v4.12.0)
+  const [raceId, setRaceId] = useState("5k");                     // 5k | 10k progress chart
+  const [volPart, setVolPart] = useState("all");                  // Weekly volume body part (#v4.16.0) (#v4.12.0)
   const [editGoals,  setEditGoals]  = useState(false);
   const workouts  = sessions.filter(s => s.type === "workout");
-  const strength  = sessions.filter(s => s.type === "strength");
-  const walks     = sessions.filter(IS_WALK);
   const cyclesAll = sessions.filter(IS_CYCLE);
   const runsOnly  = sessions.filter(s => IS_RUN(s) && s.distance);
 
@@ -7492,7 +7350,6 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
      left them out; now everything on this screen does. */
   const rSessions = sessions.filter(s => s.type !== "stats" && inRange(s));
   const rRuns     = runsOnly.filter(inRange);
-  const rWalks    = walks.filter(inRange);
   const rCycles   = cyclesAll.filter(inRange);
 
   const rangeDays = range.days || (() => {
@@ -7512,7 +7369,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
 
   /* ── Targets (#v45) — what the numbers are actually for.
      Stored on the profile so they survive a backup/restore. */
-  const TARGET_DEFAULTS = { fiveK: 21, tenK: 45, vo2: 55, perWeek: 4 };
+  const TARGET_DEFAULTS = { fiveK: 21, tenK: 45, vo2: 55 };
   const targets = { ...TARGET_DEFAULTS, ...((profile && profile.targets) || {}) };
   const setTarget = (k, v) => setProfile(p => ({
     ...p, targets: { ...((p && p.targets) || {}), [k]: v },
@@ -7607,7 +7464,6 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const runsPerWk = rRuns.length ? perWeek(rRuns.length) : null;
   const rangeKm      = +rRuns.reduce((a, r) => a + (r.distance || 0), 0).toFixed(1);
   const rangeCycleKm = +rCycles.reduce((a, r) => a + (r.distance || 0), 0).toFixed(1);
-  const rangeWalkKm  = +rWalks.reduce((a, r) => a + (r.distance || 0), 0).toFixed(1);
   const rangeMins    = rSessions.reduce((a, s) => a + (durMin(s.duration) || 0), 0);
 
   /* ── Cycling (#v4.6.5) ─────────────────────────────────────────────────
@@ -7675,10 +7531,10 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
 
   // ── Workout breakdown data ──
   // Counts follow the selected range, like everything else on this screen
-  const strengthN = rSessions.filter(s => actCfg(s) === ACT.strength).length;
   const mobilityN = rSessions.filter(s => actCfg(s) === ACT.core).length;
 
   /* Best lift per exercise, grouped across spellings (#v4.9.9). */
+  const prDates = {};
   const prs = (() => {
     const byKey = {};    // normalised name -> { kg, variants:Set }
     workouts.forEach(wk => {
@@ -7690,15 +7546,16 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         if (!name || kg == null || kg === "") return;
         const key = normExercise(name);
         if (!key) return;
-        const rec = byKey[key] || (byKey[key] = { kg: -Infinity, variants: [] });
+        const rec = byKey[key] || (byKey[key] = { kg: -Infinity, variants: [], date: null });
         if (rec.variants.indexOf(name) < 0) rec.variants.push(name);
-        if (+kg > rec.kg) rec.kg = +kg;
+        // First time the top weight was lifted (#v4.16.0)
+        if (+kg > rec.kg || (+kg === rec.kg && wk.date < rec.date)) { rec.kg = +kg; rec.date = wk.date; }
       });
     });
     const out = {};
     Object.keys(byKey).forEach(key => {
       const rec = byKey[key];
-      if (rec.kg > -Infinity) out[bestExerciseName(rec.variants)] = rec.kg;
+      if (rec.kg > -Infinity) { const n = bestExerciseName(rec.variants); out[n] = rec.kg; prDates[n] = rec.date; }
     });
     return out;
   })();
@@ -7712,12 +7569,12 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       Object.entries(wk.holds).forEach(([k, v]) => {
         const name = names[+String(k).split("-")[0]], key = name && normExercise(name);
         if (!key || !(+v > 0)) return;
-        const rec = byKey[key] || (byKey[key] = { s: 0, variants: [] });
+        const rec = byKey[key] || (byKey[key] = { s: 0, variants: [], date: null });
         if (rec.variants.indexOf(name) < 0) rec.variants.push(name);
-        rec.s = Math.max(rec.s, +v);
+        if (+v > rec.s || (+v === rec.s && wk.date < rec.date)) { rec.s = +v; rec.date = wk.date; }
       });
     });
-    return Object.values(byKey).map(r => [bestExerciseName(r.variants), r.s]).sort((a, b) => b[1] - a[1]);
+    return Object.values(byKey).map(r => [bestExerciseName(r.variants), r.s, r.date]).sort((a, b) => b[1] - a[1]);
   })();
 
   // ── Last 7 days: which activity kinds happened each day (for in-bar icons) ──
@@ -7810,7 +7667,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
 
   // #2 — weighted volume (Σ sets × reps × kg) per week, last 10 weeks
   const volumeWeeks = (() => {
-    const byWeek = {};
+    const byWeek = {}, byPart = {};       // byPart: muscle -> week -> kg (#v4.16.0)
     workouts.forEach(s => {
       let vol = 0;
       eachExercise(s, (ex, gi) => {
@@ -7826,7 +7683,12 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           const rv = s.reps && s.reps[rk] != null && s.reps[rk] !== "" ? +s.reps[rk] : parseRepsNum(ex.reps);
           if (swRaw && swRaw > 0 && rv) { exVol += rv * swRaw; any = true; }
         }
-        if (any) vol += exVol;
+        if (any) {
+          vol += exVol;
+          const mg = classifyMuscle(ex.name), wkk = weekStartISO(s.date);
+          const pm = byPart[mg] || (byPart[mg] = {});
+          pm[wkk] = (pm[wkk] || 0) + exVol;
+        }
       });
       if (vol > 0) { const k = weekStartISO(s.date); byWeek[k] = (byWeek[k] || 0) + vol; }
     });
@@ -7836,7 +7698,9 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
     for (let i = 9; i >= 0; i--) {
       const d = new Date(cur); d.setDate(d.getDate() - i * 7);
       const k = localISO(d);
-      out.push({ week: k, vol: Math.round(byWeek[k] || 0) });
+      const parts = {};
+      MUSCLE_ORDER.forEach(m => { parts[m] = Math.round((byPart[m] || {})[k] || 0); });
+      out.push({ week: k, vol: Math.round(byWeek[k] || 0), parts });
     }
     return out.some(w => w.vol > 0) ? out : null;
   })();
@@ -8217,7 +8081,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
           }
           const big = [];
           if (far) {
-            const t = durMin(far.duration), sp = speedOf(far);
+            const sp = speedOf(far);
             big.push(["Long", distOut(far.distance).toFixed(2) + " " + DIST_UNIT,
               (sp != null ? fmtSpeed(sp) + " " + speedUnit() + " \u00B7 " : "") + fmtDate(far.date)]);
           }
@@ -8362,7 +8226,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         {editGoals ? (
           <div>
             {[["fiveK","5K target (min)",10,60],["tenK","10K target (min)",20,120],
-              ["vo2","VO2 max target",30,80],["perWeek","Sessions / week",1,14]].map(([k,lbl,mn,mx]) => (
+              ["vo2","VO2 max target",30,80]].map(([k,lbl,mn,mx]) => (
               <div key={k} style={{display:"flex",alignItems:"center",justifyContent:"space-between",
                 padding:"8px 0",borderBottom:"1px solid " + C.lineSoft}}>
                 <span style={{fontSize:13,color:C.inkMid}}>{lbl}</span>
@@ -8391,9 +8255,14 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                 { l: "10K", now: pb10 ? pb10.mins : null, goal: targets.tenK, fmt: fmtClock, lower: true },
                 { l: "VO2 max", now: vo2Measured ? vo2Measured.v : null, goal: targets.vo2,
                   fmt: v => (v == null ? "-" : v.toFixed(1)), lower: false },
-                { l: "Sessions / wk", now: perWeek(rSessions.length), goal: targets.perWeek,
-                  fmt: v => (v == null ? "-" : String(v)), lower: false },
               ];
+              // The weekly target lives in Settings → Weekly goals (#v4.16.0)
+              const wg = getGoals(profile), on = GOAL_KEYS.filter(k => wg[k] > 0);
+              if (on.length) {
+                const wc = goalCounts(sessions.filter(s => s.date >= weekStartISO(todayISO())));
+                rows.push({ l: "Rings this week", now: on.filter(k => wc[k] >= wg[k]).length, goal: on.length,
+                  fmt: v => (v == null ? "-" : String(v)), lower: false });
+              }
               return rows.map(r => {
                 const has = r.now != null;
                 const pct = !has ? 0 : Math.max(0.04, Math.min(1,
@@ -8422,6 +8291,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         {!editGoals && (
           <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:11}}>
             5K and 10K are your best ever at the full distance. VO2 max is your watch's latest reading.
+            Rings are your weekly goals from Settings.
           </div>
         )}
       </Card>
@@ -8775,7 +8645,11 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                   {open && rows.map(([n, kg]) => (
                     <div key={n} style={{display:"flex",justifyContent:"space-between",alignItems:"center",
                       gap:10,padding:"10px 15px 10px 34px",borderTop:"1px solid " + C.lineSoft}}>
-                      <span style={{fontSize:13,color:C.ink,minWidth:0}}>{n}</span>
+                      <span style={{minWidth:0}}>
+                        <span style={{display:"block",fontSize:13,color:C.ink}}>{n}</span>
+                        {prDates[n] && <span style={{display:"block",fontSize:11,color:C.inkMuted,marginTop:1}}>
+                          set {fmtDate(prDates[n])}</span>}
+                      </span>
                       <span style={{fontSize:13,fontWeight:700,color:C.gold,whiteSpace:"nowrap"}}>{kg} kg</span>
                     </div>
                   ))}
@@ -8802,10 +8676,13 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                   <Ic n="chevron" sz={14} col={C.inkMuted} />
                 </span>
               </button>
-              {prOpen.__holds && holdPrs.map(([n, v]) => (
+              {prOpen.__holds && holdPrs.map(([n, v, d]) => (
                 <div key={n} style={{display:"flex",justifyContent:"space-between",alignItems:"center",
                   gap:10,padding:"10px 15px 10px 34px",borderTop:"1px solid " + C.lineSoft}}>
-                  <span style={{fontSize:13,color:C.ink,minWidth:0}}>{n}</span>
+                  <span style={{minWidth:0}}>
+                    <span style={{display:"block",fontSize:13,color:C.ink}}>{n}</span>
+                    {d && <span style={{display:"block",fontSize:11,color:C.inkMuted,marginTop:1}}>set {fmtDate(d)}</span>}
+                  </span>
                   <span style={{fontSize:13,fontWeight:700,color:C.sky,whiteSpace:"nowrap"}}>
                     {v >= 60 ? clockOf(v) : v + "s"}
                   </span>
@@ -8860,7 +8737,10 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
 
       {/* #2 — Weekly volume (weighted tonnage) */}
       {volumeWeeks && (() => {
-        const vals = volumeWeeks.map(w => w.vol);
+        const parts = MUSCLE_ORDER.filter(m => volumeWeeks.some(w => w.parts[m] > 0));
+        const part = parts.includes(volPart) ? volPart : "all";
+        const vals = volumeWeeks.map(w => part === "all" ? w.vol : w.parts[part]);
+        const barCol = part === "all" ? C.sageDark : MUSCLE_COL[part];
         const max = Math.max(1, ...vals);
         const latest = vals[vals.length - 1], prev = vals[vals.length - 2] || 0;
         const delta = latest - prev;
@@ -8872,6 +8752,19 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
                 letterSpacing:"0.09em"}}>Weekly volume</span>
               <span style={{fontSize:11,color:C.inkMuted}}>kg lifted / week</span>
             </div>
+            {parts.length > 1 && (
+              <div role="group" aria-label="Body part" style={{display:"flex",gap:5,flexWrap:"wrap",margin:"6px 0 8px"}}>
+                {["all", ...parts].map(p => (
+                  <button key={p} onClick={() => { haptic(6); setVolPart(p); }} aria-pressed={part === p}
+                    style={{border:"1px solid " + (part === p ? (p === "all" ? C.sageDark : MUSCLE_COL[p]) : C.line),
+                      background:part === p ? (p === "all" ? C.sageDark : MUSCLE_COL[p]) + "22" : "transparent",
+                      color:part === p ? C.ink : C.inkMuted,borderRadius:100,padding:"4px 10px",
+                      fontFamily:FONT.ui,fontSize:11,fontWeight:600,cursor:"pointer"}}>
+                    {p === "all" ? "All" : p}
+                  </button>
+                ))}
+              </div>
+            )}
             <div style={{display:"flex",alignItems:"baseline",gap:8,marginBottom:12}}>
               <span style={{fontFamily:FONT.display,fontSize:24,color:C.ink}}>{fmtVol(latest)}</span>
               <span style={{fontSize:11,color:C.inkMuted}}>this week</span>
@@ -8886,8 +8779,8 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               {volumeWeeks.map((wk, i) => (
                 <div key={wk.week} style={{flex:1,display:"flex",flexDirection:"column",
                   justifyContent:"flex-end",height:"100%"}}>
-                  <div style={{height:Math.max(2, wk.vol / max * 100) + "%",
-                    background:i === volumeWeeks.length - 1 ? C.sageDark : C.sageLight,
+                  <div style={{height:Math.max(2, vals[i] / max * 100) + "%",
+                    background:barCol,opacity:i === volumeWeeks.length - 1 ? 1 : 0.45,
                     borderRadius:"4px 4px 2px 2px",transition:"height 0.5s",minHeight:2}} />
                 </div>
               ))}
@@ -8898,6 +8791,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
             </div>
             <div style={{fontSize:11,color:C.inkMuted,marginTop:7,lineHeight:1.4}}>
               Sets × reps × weight. Bodyweight moves aren't counted.
+              {part !== "all" && " Only exercises counted as " + part + "."}
             </div>
           </Card>
         );
@@ -11562,7 +11456,6 @@ export default function App() {
   const [firstUse]     = usePersist("logit_v1_first_use", todayISO()); // app start date (set once)
   const [onboarded,   setOnboarded]   = usePersist("logit_v1_onboarded", false); // first-run flow (#1)
   const [a2hsDismissed, setA2hsDismissed] = usePersist("logit_v1_a2hs", false); // home-screen hint
-  const [healthSync,   setHealthSync]   = usePersist(HEALTH_SYNC_KEY, null);    // last Apple Health sync (#11)
   const [healthToast,  setHealthToast]  = useState(null);  // transient "Health synced" banner
   const [backupInfo,   setBackupInfo]   = usePersist(BACKUP_KEY, { since: todayISO() }); // {at, since, snooze}
   const [live,         setLive]         = useState(readLive);   // unfinished workout, if any (#v4.12.0)
@@ -11696,7 +11589,6 @@ export default function App() {
       if (p.steps) bits.push(p.steps.toLocaleString() + " steps");
       if (p.sleepMin) bits.push(Math.floor(p.sleepMin / 60) + "h " + pad2(p.sleepMin % 60) + "m sleep");
     }
-    setHealthSync({ at: new Date().toISOString(), date: p.date, added: r.added, updated: r.updated, via: via || "link" });
     setHealthToast({ text: (p.multi ? "Health history imported" : "Health synced")
       + (bits.length ? " · " + bits.join(" · ") : "")
       + (r.added || r.updated ? "" : " (nothing new)") });
