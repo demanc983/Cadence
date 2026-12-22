@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-  <meta name="cadence-build" content="2292437606" />
+  <meta name="cadence-build" content="1cb45131bf" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -1156,7 +1156,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.13.0";
+const APP_VERSION = "v4.14.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -5759,6 +5759,50 @@ function getGoals(profile) {
            mobility: pick("mobility"), other: pick("other") };
 }
 
+/* What each Home ring counts, for any list of sessions (#v4.14.0). Home's
+   rings and the Stats streak both use this, so they can never disagree. */
+const isCoreSession = s =>
+  (s.type === "workout" && s.workoutId === "core") ||
+  (s.type === "strength" && /core|yoga|mobility|pilates|stretch/i.test(s.label || ""));
+function goalCounts(list) {
+  const RING_ACTS = [ACT.strength, ACT.run, ACT.walk, ACT.core];
+  return {
+    strength: list.filter(s => (s.type === "workout" || s.type === "strength") && !isCoreSession(s)).length,
+    runs:     list.filter(s => s.type === "run" && !/walk|cycle|swim/i.test(s.label || "")).length,
+    walks:    list.filter(s => s.type === "run" && /walk/i.test(s.label || "")).length,
+    mobility: list.filter(isCoreSession).length,
+    other:    list.filter(s => s.type !== "stats" && RING_ACTS.indexOf(actCfg(s)) < 0).length,
+  };
+}
+const GOAL_KEYS = ["strength", "runs", "walks", "mobility", "other"];
+const weekHit = (c, goals) => GOAL_KEYS.every(k => !(goals[k] > 0) || c[k] >= goals[k]);
+/* Weeks (Mon-Sun) with every ring closed, judged against today's targets:
+   past targets aren't stored. The week in progress counts once it's hit,
+   and doesn't break a streak while it's still open. */
+function goalStreak(sessions, goals) {
+  if (!GOAL_KEYS.some(k => goals[k] > 0)) return null;
+  const byWeek = {};
+  sessions.forEach(s => { if (s.date && s.type !== "stats") (byWeek[weekStartISO(s.date)] = byWeek[weekStartISO(s.date)] || []).push(s); });
+  const firsts = Object.keys(byWeek).sort();
+  if (!firsts.length) return null;
+  const thisWk = weekStartISO(todayISO());
+  const weeks = [];
+  for (let d = new Date(firsts[0] + "T12:00:00"); localISO(d) <= thisWk; d.setDate(d.getDate() + 7)) {
+    const k = localISO(d), c = goalCounts(byWeek[k] || []);
+    weeks.push({ k, c, hit: weekHit(c, goals), open: k === thisWk });
+  }
+  let best = 0, run = 0;
+  weeks.forEach(w => { if (w.hit) { run++; best = Math.max(best, run); } else if (!w.open) run = 0; });
+  let cur = 0;
+  for (let i = weeks.length - 1; i >= 0; i--) {
+    const w = weeks[i];
+    if (w.hit) cur++; else if (w.open) continue; else break;
+  }
+  const done = weeks.filter(w => !w.open).slice(-52);   // the last year, not since 2014 imports
+  return { cur, best, weeks, hitCount: done.filter(w => w.hit).length, total: done.length,
+    open: weeks[weeks.length - 1] };
+}
+
 function GoalRing({ value, target, col, label }) {
   const pct  = target > 0 ? Math.min(1, value / target) : 0;
   const R    = 22, circ = 2 * Math.PI * R;
@@ -5825,24 +5869,14 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
     return localISO(d);
   })();
   const wkSess  = sessions.filter(s => s.date >= wkStart);
-  const isCoreS = s =>
-    (s.type === "workout" && s.workoutId === "core") ||
-    (s.type === "strength" && /core|yoga|mobility|pilates|stretch/i.test(s.label || ""));
-  const wkStrengthN = wkSess.filter(s =>
-    (s.type === "workout" || s.type === "strength") && !isCoreS(s)).length;
-  const wkRunsN = wkSess.filter(s =>
-    s.type === "run" && !/walk|cycle|swim/i.test(s.label || "")).length;
-  const wkWalksN = wkSess.filter(s =>
-    s.type === "run" && /walk/i.test(s.label || "")).length;
-  const wkCoreN = wkSess.filter(isCoreS).length;
+  const wkC = goalCounts(wkSess);
+  const wkStrengthN = wkC.strength, wkRunsN = wkC.runs, wkWalksN = wkC.walks, wkCoreN = wkC.mobility;
   /* Everything the four rings above don't count: rides, swims, HIIT and
      anything logged as Other. Asked of actCfg — the same function that
      colours the calendar — rather than re-deriving it, so the ring can't
      disagree with the dots, and a new activity type is counted here the
      day it is added instead of quietly going missing. */
-  const RING_ACTS = [ACT.strength, ACT.run, ACT.walk, ACT.core];
-  const wkOtherN = wkSess.filter(s =>
-    s.type !== "stats" && RING_ACTS.indexOf(actCfg(s)) < 0).length;
+  const wkOtherN = wkC.other;
   const goals = getGoals(profile);   // user-settable weekly targets (#6)
 
   const sm = {};
@@ -6371,9 +6405,9 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
             const isToday = iso === todayStr;
             const daySessions = sm[iso] || [];
             const hasHiit     = daySessions.some(s => s.hiit || s.mode === "tabata" || s.mode === "emom" || s.mode === "amrap");
-            const hasCore     = daySessions.some(s => isCoreS(s) && !s.hiit);
+            const hasCore     = daySessions.some(s => isCoreSession(s) && !s.hiit);
             const hasStrength = daySessions.some(s =>
-              (s.type === "strength" || s.type === "workout") && !isCoreS(s) && !s.hiit
+              (s.type === "strength" || s.type === "workout") && !isCoreSession(s) && !s.hiit
               && actCfg(s) !== ACT.other);
             const hasRun      = daySessions.some(s => actCfg(s) === ACT.run);
             const hasWalk     = daySessions.some(s => actCfg(s) === ACT.walk);
@@ -8576,6 +8610,52 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       </div>
 
       {statTab === "overview" && (<>
+
+      {/* ════ WEEKLY GOAL STREAK (#v4.14.0) ════ */}
+      {(() => {
+        const st = goalStreak(sessions, getGoals(profile));
+        if (!st) return null;
+        const recent = st.weeks.slice(-12);
+        const g = getGoals(profile);
+        const left = GOAL_KEYS.filter(k => g[k] > 0 && st.open.c[k] < g[k])
+          .map(k => (g[k] - st.open.c[k]) + " " + ({ strength: "strength", runs: "run", walks: "walk",
+            mobility: "mobility", other: "other" })[k] + ((g[k] - st.open.c[k]) > 1 && k !== "strength" && k !== "mobility" && k !== "other" ? "s" : ""));
+        return (
+          <Card style={{padding:"15px 17px",marginBottom:8}}>
+            <div style={{display:"flex",alignItems:"baseline",justifyContent:"space-between",gap:10}}>
+              <span style={{fontFamily:FONT.display,fontSize:17,color:C.ink}}>Weekly goals streak</span>
+              <span style={{fontSize:11,color:C.inkMuted}}>best {st.best} {st.best === 1 ? "week" : "weeks"}</span>
+            </div>
+            <div style={{display:"flex",alignItems:"baseline",gap:7,marginTop:8}}>
+              <span style={{fontFamily:FONT.display,fontSize:40,lineHeight:1,
+                color:st.cur ? C.sageDark : C.inkMuted}}>{st.cur}</span>
+              <span style={{fontSize:13,color:C.inkMid}}>
+                {st.cur === 1 ? "week" : "weeks"} in a row with every ring closed
+              </span>
+            </div>
+            <div aria-label={"Last " + recent.length + " weeks: " + recent.filter(w => w.hit).length + " hit"}
+              style={{display:"flex",gap:4,marginTop:12}}>
+              {recent.map(w => (
+                <div key={w.k} title={fmtDate(w.k)} style={{flex:1,height:10,borderRadius:3,
+                  background:w.hit ? C.sage : w.open ? "transparent" : C.surfaceAlt,
+                  border:w.open && !w.hit ? "1.5px dashed " + C.sageLight : "none",
+                  boxSizing:"border-box"}} />
+              ))}
+            </div>
+            <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:C.inkMuted,marginTop:4}}>
+              <span>{recent.length} weeks ago</span><span>this week</span>
+            </div>
+            <div style={{fontSize:12,color:C.inkMid,lineHeight:1.5,marginTop:10}}>
+              {st.open.hit ? "This week is done. "
+                : "This week: " + left.join(", ") + " to go. "}
+              {st.hitCount} of the last {st.total} weeks hit.
+            </div>
+            <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.45,marginTop:4}}>
+              Judged against your current targets (Settings → Weekly goals).
+            </div>
+          </Card>
+        );
+      })()}
 
       {/* ════ GOALS (#v45) — the numbers you're actually training for ════ */}
       <Card style={{padding:"15px 17px",marginBottom:8}}>

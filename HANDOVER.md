@@ -19,7 +19,7 @@ Read this before changing anything. The owner (Christopher) edits and tests
   GitHub Pages deploys `main` on push.
 
 ## How to ship a change
-1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.13.0**).
+1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.14.0**).
 2. Type-check it (e.g. `tsc --noEmit --jsx react-jsx --allowJs` with React types;
    errors like TS2304 "cannot find name" or syntax errors TS1xxx must be zero).
 3. Check no React hook (`useState`/`useEffect`/`useRef`/`usePersist`) runs after
@@ -109,6 +109,9 @@ Read this before changing anything. The owner (Christopher) edits and tests
   after a 5s switch and logs the shorter side). Seconds go in `session.holds`
   (`"gi-si" -> s`); Stats shows Longest holds. iOS: sound only after a tap and
   muted by the silent switch; no vibration; wake lock where supported.
+- **Weekly goals streak** (Stats → Overview, v4.14.0): weeks (Mon–Sun) with every
+  non-zero ring closed, via `goalCounts()` — the same counter the Home rings use —
+  and `goalStreak()`. Judged against current targets; past targets aren't stored.
 - **5K and 10K progress** (Stats, Running): best per month vs target, same rules
   as the records.
 - **Train:** Cardio / Strength / Mobility / Other sections, none selected on
