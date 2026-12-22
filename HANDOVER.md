@@ -12,9 +12,9 @@ Read this before changing anything. The owner (Christopher) edits and tests
 - `tools/test/` — data-free unit and browser tests (see its README).
 - `.github/workflows/test.yml` — runs those tests on every push, and checks
   index.html was rebuilt from the current TSX (compares `cadence-build` ids).
-  If Settings → Pages → Source is "GitHub Actions" it also publishes, only when
-  the tests pass; while the source is "Deploy from a branch" GitHub publishes
-  `main` regardless and the workflow just reports pass/fail. Check the run
+  **Pages source is "GitHub Actions" (since 22 Dec 2026), so this workflow is
+  the only thing that publishes: if a test fails, the live app stays on the
+  last good version.** Check the run
   (`gh api repos/demanc983/Cadence/actions/runs?per_page=3`) after pushing.
 - `tools/build.py` — rebuilds index.html from the TSX:
   `python3 tools/build.py fitness_app.tsx index.html index.html`
@@ -40,7 +40,7 @@ Read this before changing anything. The owner (Christopher) edits and tests
    crash (e.g. server-render with React 19, or Playwright on index.html).
    Seed with real data from the owner's backup .json if he attaches one.
 5. Rebuild index.html with `tools/build.py`, commit both files, push, and confirm
-   the Pages deployment reaches `success`.
+   the "Test and deploy" run's `test` and `deploy` jobs both reach `success`.
 6. Give the owner the updated `index.html` and `fitness_app.tsx` (and `sw.js`
    only if it changed). To pick up a new version he closes the app fully and reopens it.
 
