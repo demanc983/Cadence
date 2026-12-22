@@ -1079,7 +1079,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.18.0";
+const APP_VERSION = "v4.19.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -10192,12 +10192,9 @@ function ProfileInput({ seedKey, seed, onCommit, type="text", placeholder, width
 
 function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, setScheme,
                           liveSessions, customWorkouts, bodyWeights, allSessions, onImport, onResetAll,
-                          onScanDupes, onApplyDupes,
                           healthArchive, onHealthFile, lastBackup, onBackup }) {
   const units = profile.units || "metric";   // "metric" | "imperial"
   const [showBackup, setShowBackup] = useState(false);
-  const [dupeMsg, setDupeMsg] = useState(null);   // result of a manual duplicate sweep
-  const [dupeScan, setDupeScan] = useState(null); // {exact, cross, total} awaiting confirmation
   const [importState, setImportState] = useState(null); // null | {parsing} | {result} | {error}
   const [fromDate, setFromDate] = useState(""); // optional 'import only on/after' date
   const [resetConfirm, setResetConfirm] = useState(false);
@@ -10913,74 +10910,6 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           </button>
         );
       })()}
-
-      {/* Duplicate sweep. Exact copies go quietly; anything hand-logged that
-          matches an Apple Health activity is only removed after confirming. */}
-      <button onClick={() => { haptic(8); setDupeScan(onScanDupes()); }}
-        style={{width:"100%",background:C.surface,border:"1px solid " + C.line,
-          borderRadius:13,padding:"14px 16px",cursor:"pointer",fontFamily:FONT.ui,
-          display:"flex",alignItems:"center",gap:13,textAlign:"left",marginTop:10}}>
-        <div style={{width:38,height:38,borderRadius:11,background:C.sageFog,
-          display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-          <Ic n="check" sz={16} col={C.sageDark} />
-        </div>
-        <div style={{flex:1}}>
-          <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Find duplicate sessions</div>
-          <div style={{fontSize:11,color:C.inkMuted,marginTop:1}}>
-            {dupeMsg != null
-              ? (dupeMsg === 0 ? "Nothing removed" : dupeMsg + " session" + (dupeMsg === 1 ? "" : "s") + " removed")
-              : "Runs automatically after an import \u2014 check again any time"}
-          </div>
-        </div>
-        <div style={{color:C.sageLight,fontSize:20}}>{"\u203A"}</div>
-      </button>
-
-      <Sheet open={!!dupeScan} onClose={() => setDupeScan(null)} title="Duplicate sessions">
-        {dupeScan && dupeScan.total === 0 ? (
-          <div style={{textAlign:"center",padding:"22px 0"}}>
-            <div style={{fontFamily:FONT.display,fontSize:20,color:C.sageDark}}>Nothing to clean up</div>
-            <div style={{fontSize:12,color:C.inkMuted,marginTop:7}}>
-              Every activity is counted once. This runs by itself after an import,
-              so there is usually nothing left to find here.
-            </div>
-          </div>
-        ) : dupeScan ? (
-          <div>
-            {dupeScan.exact > 0 && (
-              <div style={{fontSize:13,color:C.inkMid,lineHeight:1.6,marginBottom:12}}>
-                <strong>{dupeScan.exact}</strong> exact {dupeScan.exact === 1 ? "copy" : "copies"} —
-                the same imported workout stored twice. Safe to remove.
-              </div>
-            )}
-            {dupeScan.cross > 0 && (
-              <div style={{background:C.surfaceAlt,borderRadius:12,padding:"12px 14px",
-                fontSize:13,color:C.inkMid,lineHeight:1.6,marginBottom:14}}>
-                <strong>{dupeScan.cross}</strong> {dupeScan.cross === 1 ? "session" : "sessions"} you
-                logged yourself (or imported earlier) that match an Apple Health activity on the same
-                day — the same run recorded twice by different routes. Removing these keeps the Apple
-                Health copy, which carries the measured distance and heart rate.
-              </div>
-            )}
-            <button onClick={() => { const n = onApplyDupes(dupeScan.cross > 0); setDupeMsg(n); setDupeScan(null); }}
-              style={{width:"100%",padding:"14px 0",border:"none",borderRadius:14,background:C.sage,
-                color:C.white,fontFamily:FONT.ui,fontSize:15,fontWeight:700,cursor:"pointer",
-                marginBottom:9}}>
-              Remove {dupeScan.total} duplicate{dupeScan.total === 1 ? "" : "s"}
-            </button>
-            {dupeScan.cross > 0 && dupeScan.exact > 0 && (
-              <button onClick={() => { const n = onApplyDupes(false); setDupeMsg(n); setDupeScan(null); }}
-                style={{width:"100%",padding:"12px 0",borderRadius:14,background:"transparent",
-                  color:C.inkMid,border:"1px solid " + C.line,fontFamily:FONT.ui,fontSize:13,
-                  fontWeight:600,cursor:"pointer",marginBottom:9}}>
-                Only the {dupeScan.exact} exact {dupeScan.exact === 1 ? "copy" : "copies"}
-              </button>
-            )}
-            <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5}}>
-              Back up first if you want a way back — Settings {"\u203A"} Back up &amp; restore.
-            </div>
-          </div>
-        ) : null}
-      </Sheet>
 
       {/* Reset all data */}
       <div style={{marginTop:8}}>
@@ -11816,25 +11745,6 @@ export default function App() {
   }
   function restoreWorkouts() { haptic(12); setHiddenWorkouts([]); }
   // Bulk import from a Health/CSV file — either merge with or replace existing logged data
-  /* Duplicate sweep from Settings, in two stages so nothing the user typed
-     disappears without them seeing it first.
-       scan   -> how many exact copies and how many cross-source re-recordings
-       apply  -> actually remove them                                        */
-  function scanDuplicates() {
-    const exact = userSessions.length - dedupeSessions(userSessions).length;
-    const cross = crossSourceDuplicates(dedupeSessions(userSessions)).length;
-    return { exact, cross, total: exact + cross };
-  }
-  function applyDuplicateRemoval(includeCross) {
-    let list = dedupeSessions(userSessions);
-    if (includeCross) {
-      const drop = new Set(crossSourceDuplicates(list));
-      list = list.filter(s => !drop.has(s));
-    }
-    const n = userSessions.length - list.length;
-    if (n > 0) { setUserSessions(list); haptic([10, 30, 12]); }
-    return n;
-  }
   function importSessions(newOnes, mode, series, splits) {
     haptic([10, 30, 12]);
     if (splits && Object.keys(splits).length) setKmSplits(p => ({ ...(p || {}), ...splits }));
@@ -12113,7 +12023,7 @@ export default function App() {
                 liveSessions={userSessions} customWorkouts={customWorkouts}
                 bodyWeights={bodyWeights} allSessions={allSessions}
                 onImport={importSessions} onResetAll={resetAllData}
-                onScanDupes={scanDuplicates} onApplyDupes={applyDuplicateRemoval}
+               
                 healthArchive={healthArchive}
                 lastBackup={backupInfo && backupInfo.at} onBackup={doBackup}
                 onHealthFile={importHealthFromFile} />
