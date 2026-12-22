@@ -11,7 +11,7 @@
 
    Bump CACHE (v2 -> v3 ...) whenever you want to force-evict everything.
 ============================================================ */
-const CACHE = "cadence-v3";   // v3: new app icon (#v4.8.3)
+const CACHE = "cadence-v4";   // v4: app precompiled, Babel no longer needed (#v4.15.0)
 
 // Same-origin shell — must stay fresh, so precache it with the HTTP cache bypassed.
 const SHELL = [
@@ -27,7 +27,6 @@ const SHELL = [
 const LIBS = [
   "https://unpkg.com/react@18/umd/react.production.min.js",
   "https://unpkg.com/react-dom@18/umd/react-dom.production.min.js",
-  "https://unpkg.com/@babel/standalone@7.26.4/babel.min.js",
 ];
 
 self.addEventListener("install", (e) => {

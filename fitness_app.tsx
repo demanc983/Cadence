@@ -1080,7 +1080,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.14.0";
+const APP_VERSION = "v4.15.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -1115,10 +1115,46 @@ function useDevice() {
   return d;
 }
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 const SCHEMA_KEY = "logit_v1_schema";
 // MIGRATIONS[n] upgrades localStorage from shape (n-1) -> n. Add as needed.
 const MIGRATIONS = {
+  /* 9 — one spelling per exercise (#v4.15.0). Names the app already treats as
+     the same exercise ("Cat Cow"/"Cat-Cow", "DB Pullover"/"DB Pullovers",
+     "Dumbbell Rows / arm"/"DB Row") take the spelling the records show, in
+     saved workouts and history. Superset tags ("A1.") are kept; a name with a
+     note in brackets ("Arm Circles (fwd & back)") is left as it is. */
+  9: (ls) => {
+    const cw = JSON.parse(ls.getItem("logit_v1_custom_wk") || "{}") || {};
+    const list = JSON.parse(ls.getItem("logit_v1_sessions") || "[]");
+    const TAG = /^\s*(?:[A-Z]?\d+[A-Z]?|[A-Z]\d*)[.)]\s+/;
+    const split = n => { const m = String(n || "").match(TAG); return m ? [m[0], n.slice(m[0].length)] : ["", String(n || "")]; };
+    const groups = {};
+    const see = n => { const b = split(n)[1], k = normExercise(n);
+      if (k && !/[()]/.test(b)) (groups[k] = groups[k] || new Set()).add(b); };
+    Object.values(cw).forEach(w => ((w && w.sections) || []).forEach(sec => (sec.exercises || []).forEach(e => see(e.name))));
+    (Array.isArray(list) ? list : []).forEach(s => ((s && s.ex) || []).forEach(e => see(e.n)));
+    const canon = {};
+    Object.keys(groups).forEach(k => { if (groups[k].size > 1) canon[k] = bestExerciseName([...groups[k]]); });
+    if (!Object.keys(canon).length) return;
+    const fix = n => { const [t, b] = split(n), c = canon[normExercise(n)];
+      return c && !/[()]/.test(b) && c !== b ? t + c : n; };
+    let a = 0;
+    Object.values(cw).forEach(w => ((w && w.sections) || []).forEach(sec => (sec.exercises || []).forEach(e => {
+      const f = fix(e.name); if (f !== e.name) { e.name = f; a++; } })));
+    if (a) ls.setItem("logit_v1_custom_wk", JSON.stringify(cw));
+    if (!Array.isArray(list)) return;
+    let b = 0;
+    const out = list.map(s => {
+      if (!s || !Array.isArray(s.ex)) return s;
+      let hit = false;
+      const ex = s.ex.map(e => { const f = fix(e.n); if (f === e.n) return e; hit = true; return { ...e, n: f }; });
+      if (!hit) return s;
+      b++;
+      return { ...s, ex };
+    });
+    if (b) ls.setItem("logit_v1_sessions", JSON.stringify(out));
+  },
   /* 8 — say which exercises are timed (#v4.13.0). Saved workouts get the same
      fixes as the built-ins (fixTarget). In history, an exercise whose name
      carried "sec" had seconds typed or filled into its reps; those were never
@@ -4659,404 +4695,16 @@ function HiitBuilderSheet({ open, onClose, onSaveWorkout, onStartPreview }) {
   );
 }
 
+/* "Build from exercise library" (#v4.15.0): the same editor as Edit, started
+   on a blank workout, so there is one builder to keep right rather than two. */
 function LiveBuilderSheet({ open, onClose, onSaveWorkout }) {
-  const [step,   setStep]   = useState("build"); // build | details
-  const [picked, setPicked] = useState([]);      // [{name,equip,muscle,timed,reps,time,weightMode,weight,rest,grp}]
-  const [query,  setQuery]  = useState("");
-  const [equip,  setEquip]  = useState("all");
-  const [adding, setAdding] = useState(false);    // show search panel
-  const [name,   setName]   = useState("");
-  const [emoji,  setEmoji]  = useState("💪");
-  const [group,  setGroup]  = useState("full");
-  const [saved,  setSaved]  = useState(false);
-  const [pasteOpen, setPasteOpen] = useState(false);
-  const [pasteVal,  setPasteVal]  = useState("");
-  const [pasteErr,  setPasteErr]  = useState(false);
-
-  function reset() {
-    setStep("build"); setPicked([]); setQuery(""); setEquip("all");
-    setAdding(false); setName(""); setEmoji("💪"); setGroup("full"); setSaved(false);
-    setPasteOpen(false); setPasteVal(""); setPasteErr(false);
-  }
-  function handleClose() { reset(); onClose(); }
-
-  function importCode() {
-    const wk = decodeWorkout(pasteVal);
-    if (!wk) { setPasteErr(true); return; }
-    onSaveWorkout(wk);
-    setSaved(true);
-    setTimeout(() => { reset(); onClose(); }, 1200);
-  }
-
-  const results = EXERCISE_LIBRARY.filter(ex => {
-    if (equip !== "all" && ex.equip !== equip) return false;
-    if (query.trim()) {
-      const q = query.toLowerCase();
-      return ex.name.toLowerCase().includes(q) || ex.muscle.toLowerCase().includes(q);
-    }
-    return true;
-  });
-
-  function addExercise(ex) {
-    haptic(8);
-    const isWarm = ex.equip === "warmup";
-    setPicked(p => [...p, {
-      ...ex,
-      kind: libKind(ex), hold: String(ex.hold || 3), each: "",
-      reps: isWarm ? "10" : "12",
-      time: "30",
-      weightMode: ["db","machine","barbell","kettlebell","band"].includes(ex.equip) ? "weight" : "bodyweight", // weight | bodyweight | na
-      weight: ex.equip === "barbell" ? "40" : ex.equip === "machine" ? "20" : ex.equip === "kettlebell" ? "16" : ex.equip === "db" ? "10" : "",
-      sets: isWarm ? "1" : "3",
-      rest: isWarm ? "15" : "60",
-      grp: "",  // superset group like A, B...
-    }]);
-    setAdding(false); setQuery("");
-  }
-  function updateEx(i, k, v) { setPicked(p => p.map((e, idx) => idx === i ? {...e, [k]: v} : e)); }
-  function removeEx(i) { haptic(12); setPicked(p => p.filter((_, idx) => idx !== i)); }
-  function moveEx(i, dir) {
-    setPicked(p => {
-      const j = i + dir; if (j < 0 || j >= p.length) return p;
-      const n = [...p]; [n[i], n[j]] = [n[j], n[i]]; return n;
-    });
-  }
-
-  // Convert picked exercises -> workout sections, grouping by superset letter
-  function buildSections() {
-    // Assign sequence labels A1,A2.../singles, preserving order
-    const grpCount = {};
-    const items = picked.map(ex => {
-      const g = (ex.grp || "").trim().toUpperCase();
-      let tag = "";
-      if (g) { grpCount[g] = (grpCount[g] || 0) + 1; tag = g + grpCount[g]; }
-      const repsStr = targetString({ ...ex, reps: (ex.reps || "12") + " reps" });
-      const weight = ex.weightMode === "weight" ? (ex.weight === "" ? null : +ex.weight) : null;
-      const namePrefix = tag ? tag + ". " : "";
-      return {
-        name: namePrefix + ex.name,
-        sets: +ex.sets || 1,
-        reps: repsStr,
-        weight,
-        rest: +ex.rest || null,
-        _grp: g,
-      };
-    });
-    // Group consecutive same-letter items into one section; singles each own section
-    const sections = [];
-    let i = 0;
-    while (i < items.length) {
-      const g = items[i]._grp;
-      if (g) {
-        const groupItems = [];
-        while (i < items.length && items[i]._grp === g) { groupItems.push(items[i]); i++; }
-        sections.push({ title: "Superset " + g, rounds: (groupItems[0].sets || 3) + " rounds",
-          type:"strength", collapsed:false, exercises: groupItems.map(stripGrp) });
-      } else {
-        sections.push({ title: items[i].name.replace(/^\w+\.\s/, ""), rounds: null,
-          type:"strength", collapsed:false, exercises: [stripGrp(items[i])] });
-        i++;
-      }
-    }
-    return sections;
-    function stripGrp(o) { const { _grp, ...rest } = o; return rest; }
-  }
-
-  function handleSave() {
-    if (picked.length === 0 || !name.trim()) return;
-    const folder = FOLDERS.find(f => f.id === group) || FOLDERS[2];
-    onSaveWorkout({
-      id: "custom_" + Date.now(),
-      label: name.trim(),
-      emoji, tag:"Custom", group, hue: folder.hue,
-      sections: buildSections(),
-    });
-    setSaved(true);
-    setTimeout(() => { reset(); onClose(); }, 1200);
-  }
-
-  // group letters already in use, for quick assignment
-  const usedGroups = [...new Set(picked.map(p => (p.grp || "").trim().toUpperCase()).filter(Boolean))];
-
-  return (
-    <Sheet open={open} onClose={handleClose}
-      title={saved ? "" : step === "build" ? "Build a Workout" : "Workout details"}>
-      {saved ? (
-        <div className="pi" style={{textAlign:"center",padding:"32px 0"}}>
-          <div style={{margin:"0 auto 14px",width:72,height:72,borderRadius:24,background:C.sageFog,display:"flex",alignItems:"center",justifyContent:"center"}}><Ic n="check" sz={34} col={C.sageDark} sw={2.6} /></div>
-          <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark}}>Workout saved!</div>
-          <div style={{fontSize:12,color:C.inkMuted,marginTop:6}}>It now appears on your Train tab</div>
-        </div>
-      ) : step === "build" ? (
-        <div>
-          {/* Search panel */}
-          {adding ? (
-            <div style={{marginBottom:14}}>
-              <input autoFocus value={query} onChange={e => setQuery(e.target.value)}
-                placeholder="Search exercises or muscles…"
-                style={{width:"100%",background:C.surfaceAlt,border:"1.5px solid " + C.sage,
-                  borderRadius:12,padding:"11px 13px",fontSize:15,color:C.ink,outline:"none",
-                  fontFamily:FONT.ui,boxSizing:"border-box",marginBottom:10}} />
-              {/* Equipment filter chips */}
-              <div style={{display:"flex",gap:6,marginBottom:10,flexWrap:"wrap"}}>
-                {[["all","All"],["warmup","Warm-Up"],["barbell","Barbell"],["db","DB"],
-                  ["kettlebell","KB"],["machine","Machine"],["bodyweight","Body"],
-                  ["band","Band"],["cardio","Cardio"],["yoga","Yoga"]].map(([id, lbl]) => (
-                  <button key={id} onClick={() => setEquip(id)}
-                    style={{display:"flex",alignItems:"center",gap:5,
-                      background:equip===id ? C.sageFog : C.surfaceAlt,
-                      color:equip===id ? C.sageDark : C.inkSoft,
-                      border:"1.5px solid " + (equip===id ? C.sageLight : "transparent"),
-                      borderRadius:100,padding:"6px 11px",fontSize:11,fontWeight:600,
-                      cursor:"pointer",fontFamily:FONT.ui}}>
-                    {id !== "all" && <EquipIcon kind={id} sz={14} col={equip===id ? C.sageDark : C.inkSoft} />}
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-              {/* Results */}
-              <div style={{maxHeight:"34vh",overflowY:"auto",
-                border:"1px solid " + C.lineSoft,borderRadius:12}}>
-                {results.length === 0 ? (
-                  <div style={{padding:"20px",textAlign:"center",fontSize:12,color:C.inkMuted}}>
-                    No matches. Try another search.
-                  </div>
-                ) : results.map((ex, i) => (
-                  <button key={ex.name + "|" + ex.equip} onClick={() => addExercise(ex)}
-                    style={{width:"100%",display:"flex",alignItems:"center",gap:10,
-                      padding:"10px 13px",background:"none",cursor:"pointer",textAlign:"left",
-                      border:"none",borderBottom:i < results.length-1 ? "1px solid " + C.lineSoft : "none",
-                      fontFamily:FONT.ui}}>
-                    <span style={{width:24,display:"flex",justifyContent:"center",flexShrink:0}}>
-                      <EquipIcon kind={ex.equip} sz={18} />
-                    </span>
-                    <div style={{flex:1}}>
-                      <div style={{fontSize:13,fontWeight:600,color:C.ink}}>{ex.name}</div>
-                      <div style={{fontSize:11,color:C.inkMuted}}>
-                        {EQUIP_META[ex.equip].label} {"\u00B7"} {ex.muscle}
-                      </div>
-                    </div>
-                    <span style={{fontSize:20,color:C.sage,fontWeight:300}}>+</span>
-                  </button>
-                ))}
-              </div>
-              <Btn label="Done searching" onClick={() => { setAdding(false); setQuery(""); }}
-                style={{marginTop:10,width:"100%"}} />
-            </div>
-          ) : (
-            <button onClick={() => setAdding(true)}
-              style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"center",
-                gap:8,background:C.sageFog,border:"1.5px dashed " + C.sageLight,borderRadius:13,
-                padding:"14px",cursor:"pointer",fontFamily:FONT.ui,marginBottom:10}}>
-              <span style={{fontSize:17,color:C.sageDark}}>+</span>
-              <span style={{fontSize:13,fontWeight:700,color:C.sageDark}}>
-                Add exercise from library
-              </span>
-            </button>
-          )}
-
-          {/* Paste a shared workout code */}
-          {!adding && picked.length === 0 && (
-            <div style={{marginBottom:14}}>
-              {pasteOpen ? (
-                <div>
-                  <textarea value={pasteVal}
-                    onChange={e => { setPasteVal(e.target.value); setPasteErr(false); }}
-                    placeholder="Paste a CADENCE-WK code here…"
-                    style={{width:"100%",minHeight:70,background:C.surfaceAlt,
-                      border:"1.5px solid " + (pasteErr ? C.terracotta : C.line),
-                      borderRadius:12,padding:"10px 12px",fontSize:11,fontFamily:"monospace",
-                      color:C.ink,boxSizing:"border-box",outline:"none",resize:"none"}} />
-                  {pasteErr && (
-                    <div style={{fontSize:11,color:C.terracotta,marginTop:5}}>
-                      That code wasn't recognised. Check you copied all of it.
-                    </div>
-                  )}
-                  <div style={{display:"flex",gap:8,marginTop:8}}>
-                    <Btn label="Cancel" onClick={() => { setPasteOpen(false); setPasteVal(""); setPasteErr(false); }}
-                      style={{flex:1}} />
-                    <Btn label="Add workout" primary onClick={importCode}
-                      disabled={!pasteVal.trim()} style={{flex:1.4}} icon="check" />
-                  </div>
-                </div>
-              ) : (
-                <button onClick={() => setPasteOpen(true)}
-                  style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"center",
-                    gap:7,background:"transparent",border:"1px solid " + C.line,borderRadius:12,
-                    padding:"11px",cursor:"pointer",fontFamily:FONT.ui}}>
-                  <Ic n="copy" sz={14} col={C.inkSoft} />
-                  <span style={{fontSize:12,fontWeight:600,color:C.inkSoft}}>
-                    Paste a shared workout code
-                  </span>
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Picked exercises */}
-          {picked.length === 0 && !adding && !pasteOpen && (
-            <div style={{textAlign:"center",padding:"16px 0",fontSize:12,color:C.inkMuted}}>
-              No exercises yet. Search the library to add some.
-            </div>
-          )}
-          {picked.map((ex, i) => (
-            <SwipeToDelete key={i} onDelete={() => removeEx(i)}>
-            <Card style={{padding:"12px 13px",marginBottom:0}}>
-              <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}>
-                {ex.grp && (
-                  <span style={{background:C.sageDark,color:C.white,fontSize:11,fontWeight:700,
-                    borderRadius:6,padding:"2px 6px",flexShrink:0}}>{ex.grp.toUpperCase()}</span>
-                )}
-                <span style={{flex:1,fontSize:13,fontWeight:600,color:C.ink}}>{ex.name}</span>
-                <button onClick={() => moveEx(i,-1)} style={{background:"none",border:"none",
-                  cursor:"pointer",color:C.inkMuted,fontSize:15,padding:"2px 4px"}}>{"\u2191"}</button>
-                <button onClick={() => moveEx(i,1)} style={{background:"none",border:"none",
-                  cursor:"pointer",color:C.inkMuted,fontSize:15,padding:"2px 4px"}}>{"\u2193"}</button>
-                <button onClick={() => removeEx(i)} style={{background:"none",border:"none",
-                  cursor:"pointer",padding:"2px 4px"}}><Ic n="x" sz={14} col={C.inkMuted} /></button>
-              </div>
-              <div style={{display:"flex",gap:7,flexWrap:"wrap",alignItems:"flex-end"}}>
-                {/* Sets */}
-                {/* What it asks for (#v4.13.0) */}
-                <KindPicker kind={ex.kind} onChange={k => updateEx(i,"kind",k)} />
-                <MiniField label="Sets" value={ex.sets} onChange={v => updateEx(i,"sets",v)} w={44} />
-                {isTimeKind(ex.kind) && <>
-                  <MiniField label="Time (s)" value={ex.time} onChange={v => updateEx(i,"time",v)} w={58} />
-                  <SideChip each={ex.each} onChange={v => updateEx(i,"each",v)} />
-                </>}
-                {!isTimeKind(ex.kind) && (
-                  <MiniField label="Reps" value={ex.reps} onChange={v => updateEx(i,"reps",v)} w={52} />
-                )}
-                {ex.kind === "repsHold" && (
-                  <MiniField label="Hold (s)" value={ex.hold} onChange={v => updateEx(i,"hold",v)} w={52} />
-                )}
-                {/* Weight mode + value */}
-                {ex.weightMode === "weight" ? (
-                  <span style={{display:"flex",alignItems:"flex-end",gap:4}}>
-                    <span style={{display:"flex",flexDirection:"column",gap:3}}>
-                      <span style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
-                        letterSpacing:"0.06em",fontWeight:600,paddingLeft:2}}>Weight</span>
-                      <span style={{display:"flex",alignItems:"center",gap:3,background:C.surfaceAlt,
-                        border:"1px solid " + C.line,borderRadius:8,padding:"3px 5px"}}>
-                        <button onClick={() => updateEx(i,"weight",String(stepWeight(ex.weight,-1)))}
-                          style={{background:"none",border:"none",cursor:"pointer",color:C.inkSoft,
-                            fontSize:17,lineHeight:1,padding:"0 2px"}}>{"\u2212"}</button>
-                        <input value={ex.weight} inputMode="decimal"
-                          onChange={e => updateEx(i,"weight",e.target.value.replace(/[^0-9.]/g,""))}
-                          style={{width:32,textAlign:"center",border:"none",background:"none",fontSize:13,
-                            color:C.ink,outline:"none",fontFamily:FONT.ui,padding:0}} />
-                        <button onClick={() => updateEx(i,"weight",String(stepWeight(ex.weight,1)))}
-                          style={{background:"none",border:"none",cursor:"pointer",color:C.inkSoft,
-                            fontSize:17,lineHeight:1,padding:"0 2px"}}>+</button>
-                        <span style={{fontSize:11,color:C.inkMuted}}>kg</span>
-                      </span>
-                    </span>
-                    <button onClick={() => updateEx(i,"weightMode","bodyweight")}
-                      style={{background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:8,
-                        padding:"7px 8px",fontSize:11,color:C.inkSoft,cursor:"pointer",
-                        fontFamily:FONT.ui,fontWeight:600,marginBottom:1}}>BW</button>
-                  </span>
-                ) : (
-                  <button onClick={() => updateEx(i,"weightMode","weight")}
-                    style={{background:C.sageFog,border:"1px solid " + C.sagePale,borderRadius:8,
-                      padding:"7px 10px",fontSize:11,color:C.sageDark,cursor:"pointer",
-                      fontFamily:FONT.ui,fontWeight:600,marginBottom:1}}>
-                    {ex.weightMode === "bodyweight" ? "Bodyweight" : "N/A"} {"\u00B7"} add kg
-                  </button>
-                )}
-                {/* Rest */}
-                <MiniField label="Rest (s)" value={ex.rest} onChange={v => updateEx(i,"rest",v)} w={56} />
-                {/* Superset group */}
-                <MiniField label="Group" value={ex.grp} onChange={v => updateEx(i,"grp",v.toUpperCase().slice(0,1))}
-                  w={48} placeholder="A" />
-              </div>
-              {usedGroups.length > 0 && (
-                <div style={{display:"flex",gap:5,marginTop:8,alignItems:"center"}}>
-                  <span style={{fontSize:11,color:C.inkMuted}}>Quick group:</span>
-                  {usedGroups.concat(usedGroups.length < 6 ? [nextGroupLetter(usedGroups)] : []).map(g => (
-                    <button key={g} onClick={() => updateEx(i,"grp",g)}
-                      style={{background:ex.grp===g ? C.sageDark : C.surfaceAlt,
-                        color:ex.grp===g ? C.white : C.inkSoft,
-                        border:"none",borderRadius:6,padding:"3px 8px",fontSize:11,
-                        fontWeight:700,cursor:"pointer",fontFamily:FONT.ui}}>{g}</button>
-                  ))}
-                </div>
-              )}
-            </Card>
-            </SwipeToDelete>
-          ))}
-
-          {picked.length > 0 && (
-            <Btn label={"Next \u2192"} primary onClick={() => setStep("details")}
-              style={{width:"100%",marginTop:8}} />
-          )}
-          <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:12}}>
-            Tip: give two or more exercises the same group letter (A, B…) to make them a superset.
-            They'll be grouped as A1, A2… in your workout.
-          </div>
-        </div>
-      ) : (
-        /* DETAILS STEP */
-        <div>
-          <Field label="Workout name" value={name} onChange={setName} placeholder="e.g. Push Day" />
-          <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
-            letterSpacing:"0.09em",marginBottom:8}}>Save to folder</div>
-          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:16}}>
-            {FOLDERS.map(f => (
-              <button key={f.id} onClick={() => setGroup(f.id)}
-                style={{display:"flex",alignItems:"center",gap:9,padding:"10px 12px",
-                  borderRadius:12,cursor:"pointer",fontFamily:FONT.ui,textAlign:"left",
-                  background:group === f.id ? f.hue + "1A" : C.surfaceAlt,
-                  border:"1.5px solid " + (group === f.id ? f.hue : C.line)}}>
-                <ActIcon kind={folderIconKind(f.id)} sz={17} />
-                <span style={{fontSize:12,fontWeight:600,
-                  color:group === f.id ? C.ink : C.inkSoft}}>{f.label}</span>
-              </button>
-            ))}
-          </div>
-          <div style={{background:C.sageFog,borderRadius:12,border:"1px solid " + C.sagePale,
-            padding:"11px 14px",marginBottom:16,fontSize:12,color:C.inkMid}}>
-            {picked.length} exercises {"\u00B7"} {buildSections().length} sections
-          </div>
-          <div style={{display:"flex",gap:10}}>
-            <Btn label={"\u2190 Back"} onClick={() => setStep("build")} style={{flex:1}} />
-            <Btn label="Save Workout" primary onClick={handleSave}
-              disabled={!name.trim()} style={{flex:2}} icon="dumbbell" />
-          </div>
-        </div>
-      )}
-    </Sheet>
-  );
+  const [blank, setBlank] = useState(null);
+  useEffect(() => {
+    setBlank(open ? { _new: Date.now(), id: null, label: "", group: "full", emoji: "\uD83D\uDCAA",
+      tag: "Custom", sections: [{ title: "Main", type: "strength", exercises: [] }] } : null);
+  }, [open]);
+  return <WorkoutEditorSheet open={open} onClose={onClose} editWorkout={blank} onSaveWorkout={onSaveWorkout} />;
 }
-function nextGroupLetter(used) {
-  const letters = "ABCDEFGH";
-  for (const l of letters) if (!used.includes(l)) return l;
-  return "A";
-}
-// Compact labelled input for the live builder
-function MiniField({ label, value, onChange, w, suffix, placeholder }) {
-  return (
-    <div style={{display:"flex",flexDirection:"column",gap:3}}>
-      <span style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
-        letterSpacing:"0.06em",fontWeight:600,paddingLeft:2}}>{label}</span>
-      <span style={{display:"flex",alignItems:"center",gap:3}}>
-        <input value={value} onChange={e => onChange(e.target.value)}
-          inputMode={label === "Group" ? "text" : "decimal"} placeholder={placeholder || ""}
-          style={{width:w,background:C.surfaceAlt,border:"1px solid " + C.line,borderRadius:8,
-            padding:"7px 8px",fontSize:13,color:C.ink,outline:"none",fontFamily:FONT.ui,
-            boxSizing:"border-box",textAlign:"center"}} />
-        {suffix && <span style={{fontSize:11,color:C.inkMuted}}>{suffix}</span>}
-      </span>
-    </div>
-  );
-}
-
-/* ============================================================
-   WORKOUT EDITOR — structured, exercise-by-exercise editing of an
-   existing workout. Operates on a deep copy of the real sections so
-   freeform reps ("8 / leg", "-", "60 sec") and the warm-up/cool-down
-   section structure round-trip faithfully. (#2)
-============================================================ */
 function defaultWeightFor(equip) {
   return equip === "barbell" ? "40" : equip === "machine" ? "20"
     : equip === "kettlebell" ? "16" : equip === "db" ? "10" : "";
@@ -5071,9 +4719,22 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
   const [query,  setQuery]  = useState("");
   const [equip,  setEquip]  = useState("all");
   const [confirmDel, setConfirmDel] = useState(false);
+  const isNew = !!(editWorkout && editWorkout._new);
+  const seedKey = editWorkout ? (isNew ? "new" + editWorkout._new : editWorkout.id) : null;
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteVal,  setPasteVal]  = useState("");
+  const [pasteErr,  setPasteErr]  = useState(false);
+  function importCode() {
+    const wk = decodeWorkout(pasteVal);
+    if (!wk) { setPasteErr(true); return; }
+    onSaveWorkout(wk);
+    setPasteOpen(false); setPasteVal("");
+    setSaved(true);
+    setTimeout(() => { setSaved(false); setSeeded(null); onClose(); }, 1100);
+  }
 
   useEffect(() => {
-    if (open && editWorkout && seeded !== editWorkout.id) {
+    if (open && editWorkout && seeded !== seedKey) {
       setName(editWorkout.label || "");
       setGroup(editWorkout.group || "full");
       setSecs((editWorkout.sections || []).map(s => ({
@@ -5089,7 +4750,8 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
           };
         }),
       })));
-      setSeeded(editWorkout.id); setSaved(false); setPick(null); setConfirmDel(false);
+      setSeeded(seedKey); setSaved(false); setPick(null); setConfirmDel(false);
+      setPasteOpen(false); setPasteVal(""); setPasteErr(false);
     }
     if (open && !editWorkout && seeded !== null) setSeeded(null);
   }, [open, editWorkout]);
@@ -5152,9 +4814,10 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
       }));
     if (clean.length === 0 || !name.trim() || !editWorkout) return;
     const folder = FOLDERS.find(f => f.id === group) || FOLDERS[2];
+    const { _new, ...base } = editWorkout;
     onSaveWorkout({
-      ...editWorkout,
-      id: editWorkout.id,
+      ...base,
+      id: isNew ? "custom_" + Date.now() : editWorkout.id,
       label: name.trim(),
       group, hue: folder.hue,
       tag: editWorkout.tag || "Custom",
@@ -5178,14 +4841,15 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
 
   return (
     <Sheet open={open} onClose={() => { setSeeded(null); onClose(); }}
-      title={saved ? "" : pick ? "Choose exercise" : "Edit Workout"}>
+      title={saved ? "" : pick ? "Choose exercise" : isNew ? "Build a Workout" : "Edit Workout"}>
       {!editWorkout ? null : saved ? (
         <div className="pi" style={{textAlign:"center",padding:"32px 0"}}>
           <div style={{margin:"0 auto 14px",width:72,height:72,borderRadius:24,background:C.sageFog,
             display:"flex",alignItems:"center",justifyContent:"center"}}>
             <Ic n="check" sz={34} col={C.sageDark} sw={2.6} />
           </div>
-          <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark}}>Workout updated!</div>
+          <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark}}>{isNew ? "Workout saved!" : "Workout updated!"}</div>
+          {isNew && <div style={{fontSize:12,color:C.inkMuted,marginTop:6}}>It now appears on your Train tab</div>}
         </div>
       ) : pick ? (
         /* ── Library search for add / replace ── */
@@ -5241,7 +4905,56 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
       ) : (
         /* ── Editor ── */
         <div>
-          <Field label="Workout name" value={name} onChange={setName} placeholder="Workout name" />
+          {/* A shared workout code, instead of building one (new workouts only) */}
+          {isNew && secs.every(sc => sc.exercises.length === 0) && (
+            <div style={{marginBottom:14}}>
+              {pasteOpen ? (
+                <div>
+                  <textarea value={pasteVal}
+                    onChange={e => { setPasteVal(e.target.value); setPasteErr(false); }}
+                    placeholder="Paste a CADENCE-WK code here…"
+                    style={{width:"100%",minHeight:70,background:C.surfaceAlt,
+                      border:"1.5px solid " + (pasteErr ? C.terracotta : C.line),
+                      borderRadius:12,padding:"10px 12px",fontSize:11,fontFamily:"monospace",
+                      color:C.ink,boxSizing:"border-box",outline:"none",resize:"none"}} />
+                  {pasteErr && (
+                    <div style={{fontSize:11,color:C.terracotta,marginTop:5}}>
+                      That code wasn't recognised. Check you copied all of it.
+                    </div>
+                  )}
+                  <div style={{display:"flex",gap:8,marginTop:8}}>
+                    <Btn label="Cancel" onClick={() => { setPasteOpen(false); setPasteVal(""); setPasteErr(false); }}
+                      style={{flex:1}} />
+                    <Btn label="Add workout" primary onClick={importCode}
+                      disabled={!pasteVal.trim()} style={{flex:1.4}} icon="check" />
+                  </div>
+                </div>
+              ) : (
+                <button onClick={() => setPasteOpen(true)}
+                  style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"center",
+                    gap:7,background:"transparent",border:"1px solid " + C.line,borderRadius:12,
+                    padding:"11px",cursor:"pointer",fontFamily:FONT.ui}}>
+                  <Ic n="copy" sz={14} col={C.inkSoft} />
+                  <span style={{fontSize:12,fontWeight:600,color:C.inkSoft}}>Paste a shared workout code</span>
+                </button>
+              )}
+            </div>
+          )}
+          <Field label="Workout name" value={name} onChange={setName} placeholder={isNew ? "e.g. Push Day" : "Workout name"} />
+          <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
+            letterSpacing:"0.09em",marginBottom:8}}>Folder</div>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:7,marginBottom:16}}>
+            {FOLDERS.map(f => (
+              <button key={f.id} onClick={() => setGroup(f.id)} aria-pressed={group === f.id}
+                style={{display:"flex",alignItems:"center",gap:8,padding:"9px 11px",
+                  borderRadius:11,cursor:"pointer",fontFamily:FONT.ui,textAlign:"left",
+                  background:group === f.id ? f.hue + "1A" : C.surfaceAlt,
+                  border:"1.5px solid " + (group === f.id ? f.hue : C.line)}}>
+                <ActIcon kind={folderIconKind(f.id)} sz={16} />
+                <span style={{fontSize:12,fontWeight:600,color:group === f.id ? C.ink : C.inkSoft}}>{f.label}</span>
+              </button>
+            ))}
+          </div>
 
           {secs.map((sec, si) => (
             <div key={si} style={{marginBottom:14}}>
@@ -5309,12 +5022,16 @@ function WorkoutEditorSheet({ open, onClose, editWorkout, onSaveWorkout, onDelet
           <button onClick={addSection}
             style={{width:"100%",background:"none",border:"1px dashed " + C.line,borderRadius:11,
               padding:"9px",cursor:"pointer",fontFamily:FONT.ui,fontSize:12,fontWeight:600,
-              color:C.inkSoft,marginBottom:16}}>
+              color:C.inkSoft,marginBottom:6}}>
             + Add section
           </button>
+          <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginBottom:14}}>
+            For a superset, put its exercises in their own section and name it, e.g. "Superset A".
+          </div>
 
           <div style={{display:"flex",gap:10,marginBottom:10}}>
-            <Btn label="Save changes" primary onClick={handleSave} style={{flex:2}} />
+            <Btn label={isNew ? "Save workout" : "Save changes"} primary onClick={handleSave}
+              disabled={!name.trim() || secs.every(sc => sc.exercises.length === 0)} style={{flex:2}} />
           </div>
           {onDeleteWorkout && (confirmDel ? (
             <div style={{display:"flex",gap:8}}>
@@ -5699,11 +5416,28 @@ function goalCounts(list) {
   };
 }
 const GOAL_KEYS = ["strength", "runs", "walks", "mobility", "other"];
+/* Weekly targets as they stood each week (#v4.15.0): { "Monday ISO": goals }.
+   Written whenever the targets are seen or changed, so editing a goal only
+   moves the bar from that week on. Weeks before the first entry use it. */
+const GOAL_HIST_KEY = "logit_v1_goal_hist";
+function readGoalHist() {
+  try { return JSON.parse(localStorage.getItem(GOAL_HIST_KEY) || "{}") || {}; } catch (e) { return {}; }
+}
+function recordGoals(goals) {
+  const h = readGoalHist(), k = weekStartISO(todayISO());
+  if (JSON.stringify(h[k]) !== JSON.stringify(goals)) { h[k] = goals; storeJSON(GOAL_HIST_KEY, h); }
+}
+function goalsForWeek(hist, wk, fallback) {
+  const ks = Object.keys(hist || {}).sort();
+  let pick = null;
+  for (const k of ks) { if (k <= wk) pick = k; else break; }
+  return pick ? hist[pick] : ks.length ? hist[ks[0]] : fallback;
+}
 const weekHit = (c, goals) => GOAL_KEYS.every(k => !(goals[k] > 0) || c[k] >= goals[k]);
-/* Weeks (Mon-Sun) with every ring closed, judged against today's targets:
-   past targets aren't stored. The week in progress counts once it's hit,
-   and doesn't break a streak while it's still open. */
-function goalStreak(sessions, goals) {
+/* Weeks (Mon-Sun) with every ring closed, each against that week's targets.
+   The week in progress counts once it's hit and doesn't break a streak while
+   it's still open; a week with every target off is skipped. */
+function goalStreak(sessions, goals, hist) {
   if (!GOAL_KEYS.some(k => goals[k] > 0)) return null;
   const byWeek = {};
   sessions.forEach(s => { if (s.date && s.type !== "stats") (byWeek[weekStartISO(s.date)] = byWeek[weekStartISO(s.date)] || []).push(s); });
@@ -5713,16 +5447,18 @@ function goalStreak(sessions, goals) {
   const weeks = [];
   for (let d = new Date(firsts[0] + "T12:00:00"); localISO(d) <= thisWk; d.setDate(d.getDate() + 7)) {
     const k = localISO(d), c = goalCounts(byWeek[k] || []);
-    weeks.push({ k, c, hit: weekHit(c, goals), open: k === thisWk });
+    const g = k === thisWk ? goals : goalsForWeek(hist, k, goals);
+    const off = !GOAL_KEYS.some(x => g[x] > 0);
+    weeks.push({ k, c, g, off, hit: !off && weekHit(c, g), open: k === thisWk });
   }
   let best = 0, run = 0;
-  weeks.forEach(w => { if (w.hit) { run++; best = Math.max(best, run); } else if (!w.open) run = 0; });
+  weeks.forEach(w => { if (w.hit) { run++; best = Math.max(best, run); } else if (!w.open && !w.off) run = 0; });
   let cur = 0;
   for (let i = weeks.length - 1; i >= 0; i--) {
     const w = weeks[i];
-    if (w.hit) cur++; else if (w.open) continue; else break;
+    if (w.hit) cur++; else if (w.open || w.off) continue; else break;
   }
-  const done = weeks.filter(w => !w.open).slice(-52);   // the last year, not since 2014 imports
+  const done = weeks.filter(w => !w.open && !w.off).slice(-52);   // the last year, not since 2014 imports
   return { cur, best, weeks, hitCount: done.filter(w => w.hit).length, total: done.length,
     open: weeks[weeks.length - 1] };
 }
@@ -5802,6 +5538,22 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
      day it is added instead of quietly going missing. */
   const wkOtherN = wkC.other;
   const goals = getGoals(profile);   // user-settable weekly targets (#6)
+  /* Last week's result, Monday to Wednesday until dismissed (#v4.15.0) */
+  const [lastSeen, setLastSeen] = usePersist("logit_v1_lastwk_seen", "");
+  const lastWeek = (() => {
+    const dow = (new Date().getDay() + 6) % 7;
+    if (dow > 2 || lastSeen === wkStart) return null;
+    const st = goalStreak(sessions, goals, readGoalHist());
+    const w = st && st.weeks.length > 1 ? st.weeks[st.weeks.length - 2] : null;
+    if (!w || w.off || w.k !== weekStartISO(localISO(new Date(Date.now() - 7 * 864e5)))) return null;
+    const NAME = { strength: ["strength session", "strength sessions"], runs: ["run", "runs"],
+      walks: ["walk", "walks"], mobility: ["mobility session", "mobility sessions"], other: ["other", "others"] };
+    const short = GOAL_KEYS.filter(k => w.g[k] > 0 && w.c[k] < w.g[k])
+      .map(k => { const n = w.g[k] - w.c[k]; return n + " " + NAME[k][n > 1 ? 1 : 0]; });
+    let run = 0;
+    for (let i = st.weeks.length - 2; i >= 0 && (st.weeks[i].hit || st.weeks[i].off); i--) if (st.weeks[i].hit) run++;
+    return { hit: w.hit, short, run };
+  })();
 
   const sm = {};
   sessions.forEach(s => { if (!sm[s.date]) sm[s.date] = []; sm[s.date].push(s); });
@@ -6289,6 +6041,21 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
           {goals.mobility > 0 && <GoalRing value={wkCoreN}     target={goals.mobility} col={ACT.core.col}     label="Mobility" />}
           {goals.other    > 0 && <GoalRing value={wkOtherN}    target={goals.other}    col={ACT.other.col}    label="Other" />}
         </div>
+        {lastWeek && (
+          <div role="status" style={{display:"flex",alignItems:"center",gap:8,marginTop:8,paddingTop:7,
+            borderTop:"1px solid " + C.lineSoft}}>
+            <Ic n={lastWeek.hit ? "trophy" : "note"} sz={13} col={lastWeek.hit ? C.gold : C.inkMuted} />
+            <span style={{flex:1,minWidth:0,fontSize:12,color:C.inkMid,lineHeight:1.35}}>
+              {lastWeek.hit
+                ? "Last week: every ring closed" + (lastWeek.run > 1 ? " \u00B7 " + lastWeek.run + "-week streak" : "")
+                : "Last week: " + lastWeek.short.join(", ") + " short"}
+            </span>
+            <button onClick={() => { haptic(6); setLastSeen(wkStart); }} aria-label="Dismiss"
+              style={{background:"none",border:"none",cursor:"pointer",padding:"2px 2px 2px 6px",display:"flex"}}>
+              <Ic n="x" sz={13} col={C.inkMuted} />
+            </button>
+          </div>
+        )}
       </Card>
       )}
 
@@ -8537,7 +8304,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
 
       {/* ════ WEEKLY GOAL STREAK (#v4.14.0) ════ */}
       {(() => {
-        const st = goalStreak(sessions, getGoals(profile));
+        const st = goalStreak(sessions, getGoals(profile), readGoalHist());
         if (!st) return null;
         const recent = st.weeks.slice(-12);
         const g = getGoals(profile);
@@ -8575,7 +8342,8 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               {st.hitCount} of the last {st.total} weeks hit.
             </div>
             <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.45,marginTop:4}}>
-              Judged against your current targets (Settings → Weekly goals).
+              Each week is judged against the targets you had that week. Weeks before{" "}
+              {fmtDate(Object.keys(readGoalHist()).sort()[0] || todayISO())} use the earliest saved ones.
             </div>
           </Card>
         );
@@ -11875,6 +11643,8 @@ export default function App() {
   // Apply theme synchronously before paint so colours are correct on first render
   applyTheme(isDark, scheme);
   setDistUnit(profile.distUnit);      // km | mi (#v4.11.0)
+  useEffect(() => { recordGoals(getGoals(profile)); },
+    [JSON.stringify(getGoals(profile))]);                               // (#v4.15.0)
   useEffect(() => { applyTheme(isDark, scheme); forceRender(n => n + 1); }, [isDark, scheme]);
 
   // Offline support (#4): register the service worker once. After the first

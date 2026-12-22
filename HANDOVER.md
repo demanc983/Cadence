@@ -5,21 +5,24 @@ Read this before changing anything. The owner (Christopher) edits and tests
 
 ## What lives where
 - `fitness_app.tsx` — **source of truth.** One React component (`App`).
-- `index.html` — the deployed app: a standalone file with the TSX inside a
-  `<script type="text/babel">` block, compiled in the browser by
-  `@babel/standalone@7.26.4` (pinned — keep it). Also holds the boot screen,
-  a global error handler and a `cadence-build` id.
+- `index.html` — the deployed app: a standalone file. Since v4.15.0 the app is
+  **precompiled** to plain JS at build time (`<script id="cadence-app">`), so the
+  phone no longer downloads Babel or compiles on launch. Also holds the boot
+  screen, a global error handler and a `cadence-build` id (hash of the source).
 - `tools/build.py` — rebuilds index.html from the TSX:
   `python3 tools/build.py fitness_app.tsx index.html index.html`
-  It checks 5/5 script tags, the Babel pin, the error handler and that no
-  `export default` leaked.
-- `sw.js` (cache name `cadence-v3`), `manifest.json`, icons — change only when
+  Compiles with esbuild (PATH, `$ESBUILD`, or global npm folders; target
+  Safari 15). If no esbuild is available it stops; add `--babel` to build the
+  old way (TSX in a `text/babel` block, compiled on the phone by the pinned
+  `@babel/standalone@7.26.4`). Either mode reads either kind of index.html.
+  Checks script tags, the error handler and that no `export default` leaked.
+- `sw.js` (cache name `cadence-v4`; Babel dropped from its library list), `manifest.json`, icons — change only when
   caching or icons change.
 - Live at https://demanc983.github.io/Cadence/ (capital C; path is case-sensitive).
   GitHub Pages deploys `main` on push.
 
 ## How to ship a change
-1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.14.0**).
+1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.15.0**).
 2. Type-check it (e.g. `tsc --noEmit --jsx react-jsx --allowJs` with React types;
    errors like TS2304 "cannot find name" or syntax errors TS1xxx must be zero).
 3. Check no React hook (`useState`/`useEffect`/`useRef`/`usePersist`) runs after
@@ -62,7 +65,9 @@ Read this before changing anything. The owner (Christopher) edits and tests
 - `logit_v1_backup` — `{since, at, snooze}` for the monthly backup reminder.
 - Write through `storeJSON()`: it records failed writes in `UNSAVED`, which drives
   the "couldn't be saved" notice and is folded into backups.
-- Schema version 8 (migrations in the app). 8 classified saved exercises and
+- Schema version 9 (migrations in the app). 9 gave each exercise one spelling
+  (records' choice) in saved workouts and history; bracketed notes left alone.
+- Schema version 8 note: 8 classified saved exercises and
   cleared reps logged against old "… sec" exercises (they were auto-filled seconds).
 - Schema version 7 note: 7 added `ex` to past sessions, using
   stored records and set counts to work out which version of a workout each one
@@ -111,7 +116,14 @@ Read this before changing anything. The owner (Christopher) edits and tests
   muted by the silent switch; no vibration; wake lock where supported.
 - **Weekly goals streak** (Stats → Overview, v4.14.0): weeks (Mon–Sun) with every
   non-zero ring closed, via `goalCounts()` — the same counter the Home rings use —
-  and `goalStreak()`. Judged against current targets; past targets aren't stored.
+  and `goalStreak()`. Each week uses its own targets from `logit_v1_goal_hist`
+  (`{monday: goals}`, recorded by `recordGoals()` whenever targets are seen or
+  changed, from v4.15.0); weeks before the first entry use the earliest one.
+- **Last week on Home** (v4.15.0): Mon–Wed, one line under the rings (hit, or
+  what fell short), dismissed per week via `logit_v1_lastwk_seen`.
+- **One workout builder** (v4.15.0): "Build from exercise library" opens
+  `WorkoutEditorSheet` on a blank workout (`_new`), with folder picker and
+  share-code paste. Supersets are sections. The old LiveBuilder code is gone.
 - **5K and 10K progress** (Stats, Running): best per month vs target, same rules
   as the records.
 - **Train:** Cardio / Strength / Mobility / Other sections, none selected on
