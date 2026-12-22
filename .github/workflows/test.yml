@@ -1,0 +1,69 @@
+# Runs the data-free tests on every push and pull request.
+# If Settings → Pages → Source is "GitHub Actions", it also publishes the site,
+# but only when the tests pass. While the source is "Deploy from a branch",
+# GitHub publishes main itself and this workflow only reports pass/fail.
+name: Test and deploy
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    outputs:
+      pages: ${{ steps.mode.outputs.pages }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install tools
+        run: |
+          npm install -g esbuild react@18 react-dom@18
+          pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: index.html matches fitness_app.tsx
+        run: |
+          python3 tools/build.py fitness_app.tsx index.html /tmp/rebuilt.html
+          id() { grep -oE 'cadence-build" content="[0-9a-f]+' "$1"; }
+          [ "$(id index.html)" = "$(id /tmp/rebuilt.html)" ] || { echo "index.html is out of date: run tools/build.py"; exit 1; }
+      - name: Build test copy
+        run: NODE_PATH=$(npm root -g) bash tools/test/build_test.sh
+      - name: Unit tests
+        run: node tools/test/unit.cjs
+      - name: Browser tests (light)
+        run: python3 tools/test/ui.py
+      - name: Browser tests (dark)
+        run: python3 tools/test/ui.py --dark
+      - name: How is Pages published?
+        id: mode
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "pages=$(gh api repos/${{ github.repository }}/pages --jq .build_type || echo unknown)" >> "$GITHUB_OUTPUT"
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && needs.test.outputs.pages == 'workflow'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+      - id: deployment
+        uses: actions/deploy-pages@v4

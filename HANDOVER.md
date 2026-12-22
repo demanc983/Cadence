@@ -10,6 +10,12 @@ Read this before changing anything. The owner (Christopher) edits and tests
   phone no longer downloads Babel or compiles on launch. Also holds the boot
   screen, a global error handler and a `cadence-build` id (hash of the source).
 - `tools/test/` — data-free unit and browser tests (see its README).
+- `.github/workflows/test.yml` — runs those tests on every push, and checks
+  index.html was rebuilt from the current TSX (compares `cadence-build` ids).
+  If Settings → Pages → Source is "GitHub Actions" it also publishes, only when
+  the tests pass; while the source is "Deploy from a branch" GitHub publishes
+  `main` regardless and the workflow just reports pass/fail. Check the run
+  (`gh api repos/demanc983/Cadence/actions/runs?per_page=3`) after pushing.
 - `tools/build.py` — rebuilds index.html from the TSX:
   `python3 tools/build.py fitness_app.tsx index.html index.html`
   Compiles with esbuild (PATH, `$ESBUILD`, or global npm folders; target
@@ -23,7 +29,7 @@ Read this before changing anything. The owner (Christopher) edits and tests
   GitHub Pages deploys `main` on push.
 
 ## How to ship a change
-1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.16.0**).
+1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.17.0**).
 2. Type-check it (e.g. `tsc --noEmit --jsx react-jsx --allowJs` with React types;
    errors like TS2304 "cannot find name" or syntax errors TS1xxx must be zero).
 3. Check no React hook (`useState`/`useEffect`/`useRef`/`usePersist`) runs after
@@ -140,7 +146,9 @@ Read this before changing anything. The owner (Christopher) edits and tests
 - **Personal records** show the date each was first set (`prDates`; holds carry
   a third tuple element).
 - **Weekly volume** (Stats, Training) filters by body part (`classifyMuscle`;
-  chips only for parts with volume in the 10 weeks shown).
+  chips only for parts with volume in the 10 weeks shown). Tapping a Muscle
+  focus row with weighted volume selects that part and scrolls to the chart
+  (`#cad-volume`).
 - **5K and 10K progress** (Stats, Running): best per month vs target, same rules
   as the records.
 - **Train:** Cardio / Strength / Mobility / Other sections, none selected on

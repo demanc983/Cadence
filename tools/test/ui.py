@@ -81,6 +81,9 @@ with sync_playwright() as pw:
     check("volume by body part", p.get_by_role("group", name="Body part").count() == 1)
     p.get_by_role("group", name="Body part").get_by_role("button", name="Back").click(); W()
     check("body part filter", "Only exercises counted as Back" in txt())
+    p.get_by_role("button", name=re.compile(r"^Shoulders, \d+ sets\. Show weekly volume")).click(); W(600)
+    check("muscle focus opens volume", "Only exercises counted as Shoulders" in txt()
+          and p.evaluate("(()=>{const r=document.getElementById('cad-volume').getBoundingClientRect();return r.top<innerHeight&&r.bottom>0})()"))
 
     # Settings
     tab("Settings"); check("settings shows version", re.search(r"v\d+\.\d+\.\d+", txt()) is not None)

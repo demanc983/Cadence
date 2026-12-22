@@ -1079,7 +1079,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.16.0";
+const APP_VERSION = "v4.17.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -8704,23 +8704,39 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         const total = MUSCLE_ORDER.reduce((a, m) => a + muscleBalance[m], 0);
         const trained = MUSCLE_ORDER.filter(m => muscleBalance[m] > 0);
         const least = [...MUSCLE_ORDER].sort((a, b) => muscleBalance[a] - muscleBalance[b])[0];
+        // Tap a body part to see its weekly volume (#v4.17.0) — only parts with weighted lifts
+        const hasVol = m => !!volumeWeeks && volumeWeeks.some(w => w.parts[m] > 0);
+        const anyVol = MUSCLE_ORDER.some(hasVol);
+        const toVolume = m => {
+          haptic(6); setVolPart(m);
+          setTimeout(() => { const el = document.getElementById("cad-volume");
+            if (el) el.scrollIntoView({ behavior: "smooth", block: "center" }); }, 30);
+        };
         return (
           <Card style={{padding:"14px 16px",marginBottom:8}}>
             <div style={{fontSize:11,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
               letterSpacing:"0.09em",marginBottom:12}}>Muscle focus · {range.phrase}</div>
-            {MUSCLE_ORDER.map(m => (
-              <div key={m} style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}>
+            {MUSCLE_ORDER.map(m => {
+              const tap = hasVol(m);
+              return (
+              <div key={m} role={tap ? "button" : undefined} tabIndex={tap ? 0 : undefined}
+                aria-label={tap ? m + ", " + muscleBalance[m] + " sets. Show weekly volume" : undefined}
+                onClick={tap ? () => toVolume(m) : undefined}
+                onKeyDown={tap ? e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toVolume(m); } } : undefined}
+                style={{display:"flex",alignItems:"center",gap:10,marginBottom:8,cursor:tap ? "pointer" : "default"}}>
                 <span style={{fontSize:11,color:C.inkMid,width:64,flexShrink:0}}>{m}</span>
                 <div style={{flex:1,height:8,background:C.surfaceAlt,borderRadius:4,overflow:"hidden"}}>
                   <div style={{height:"100%",borderRadius:4,
                     width:(muscleBalance[m] / max * 100) + "%",
                     background:MUSCLE_COL[m],transition:"width 0.5s"}} />
                 </div>
-                <span style={{fontSize:11,color:C.inkMuted,width:42,textAlign:"right",flexShrink:0}}>
+                <span style={{fontSize:11,color:C.inkMuted,minWidth:46,textAlign:"right",flexShrink:0,whiteSpace:"nowrap"}}>
                   {muscleBalance[m]} set{muscleBalance[m] === 1 ? "" : "s"}
                 </span>
+                <span aria-hidden="true" style={{fontSize:12,color:tap ? C.inkMuted : "transparent",width:8,flexShrink:0}}>{"\u203A"}</span>
               </div>
-            ))}
+              );
+            })}
             {total > 0 && trained.length < MUSCLE_ORDER.length && (
               <div style={{fontSize:11,color:C.inkMid,lineHeight:1.5,marginTop:6,
                 background:C.surfaceAlt,borderRadius:9,padding:"8px 11px"}}>
@@ -8730,6 +8746,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
             )}
             <div style={{fontSize:11,color:C.inkMuted,marginTop:8,lineHeight:1.4}}>
               Estimated from each workout's exercises — a rough guide, not a precise count.
+              {anyVol && " Tap a body part to see its weekly volume."}
             </div>
           </Card>
         );
@@ -8746,6 +8763,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         const delta = latest - prev;
         const fmtVol = v => v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 0 : 1) + "k" : String(v);
         return (
+          <div id="cad-volume" style={{scrollMarginTop:12}}>
           <Card style={{padding:"14px 16px",marginBottom:8}}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:4}}>
               <span style={{fontSize:11,fontWeight:600,color:C.inkSoft,textTransform:"uppercase",
@@ -8794,6 +8812,7 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               {part !== "all" && " Only exercises counted as " + part + "."}
             </div>
           </Card>
+          </div>
         );
       })()}
 
