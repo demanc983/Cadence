@@ -29,7 +29,7 @@ Read this before changing anything. The owner (Christopher) edits and tests
   GitHub Pages deploys `main` on push.
 
 ## How to ship a change
-1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.17.0**).
+1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.18.0**).
 2. Type-check it (e.g. `tsc --noEmit --jsx react-jsx --allowJs` with React types;
    errors like TS2304 "cannot find name" or syntax errors TS1xxx must be zero).
 3. Check no React hook (`useState`/`useEffect`/`useRef`/`usePersist`) runs after
@@ -136,6 +136,10 @@ Read this before changing anything. The owner (Christopher) edits and tests
 - **One workout builder** (v4.15.0): "Build from exercise library" opens
   `WorkoutEditorSheet` on a blank workout (`_new`), with folder picker and
   share-code paste. Supersets are sections. The old LiveBuilder code is gone.
+- **Settings → Profile:** read-only summary card (name, email, age, sex,
+  weight, height); the header's Edit / Done (`editProfile`) shows the fields.
+  Units and Distance toggles stay visible below. Done blurs the focused field
+  first so its value commits.
 - **Add from screenshot** (`WorkoutBuilderSheet`): screenshot + typed lines
   (`buildWkSections`, then `fixTarget`), then "Review →" opens the same
   `WorkoutEditorSheet` with a `_new` workout to name, file and check. It no

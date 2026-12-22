@@ -87,6 +87,11 @@ with sync_playwright() as pw:
 
     # Settings
     tab("Settings"); check("settings shows version", re.search(r"v\d+\.\d+\.\d+", txt()) is not None)
+    check("profile is read-only until Edit", p.get_by_placeholder("you@example.com").count() == 0 and "Test" in txt())
+    p.get_by_role("button", name="Edit profile").click(); W()
+    p.get_by_placeholder("you@example.com").fill("test@example.com")
+    p.get_by_role("button", name="Done editing profile").click(); W(600)
+    check("profile edit saves", (ls("logit_v1_profile") or {}).get("email") == "test@example.com" and "test@example.com" in txt())
     check("no page errors", not errs, errs)
     b.close()
 print(("%d failed" % len(fails)) if fails else "all passed")

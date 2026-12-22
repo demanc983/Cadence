@@ -1079,7 +1079,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.17.0";
+const APP_VERSION = "v4.18.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -10146,7 +10146,7 @@ function SettingsRow({ label, children }) {
     </div>
   );
 }
-function SettingsSecHead({ icon, label, first }) {
+function SettingsSecHead({ icon, label, first, action }) {
   return (
     <div style={{display:"flex",alignItems:"center",gap:8,
       margin:(first ? "4px" : "28px") + " 0 14px"}}>
@@ -10157,6 +10157,7 @@ function SettingsSecHead({ icon, label, first }) {
       <span style={{fontSize:12,fontWeight:700,color:C.ink,
         textTransform:"uppercase",letterSpacing:"0.12em"}}>{label}</span>
       <div style={{flex:1,height:1,background:C.line}} />
+      {action}
     </div>
   );
 }
@@ -10204,6 +10205,7 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
   const restoreRef = useRef(null);               // hidden <input type=file> for restore (#3)
   const [restoreState, setRestoreState] = useState(null); // null | {error} | {confirm,obj,count}
   const set = (k, v) => setProfile(p => ({ ...p, [k]: v }));
+  const [editProfile, setEditProfile] = useState(false);  // personal details: read-only until Edit (#v4.18.0)
 
   // Share Cadence: native share sheet (Mail / WhatsApp / Messages…) with the app
   // link; falls back to copying the link where the share sheet isn't available.
@@ -10523,7 +10525,54 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
       </div>
 
       {/* ════ PROFILE ════ */}
-      <SettingsSecHead icon="user" label="Profile" first />
+      <SettingsSecHead icon="user" label="Profile" first action={
+        <button onClick={() => {
+            haptic(8);
+            // Commit a field still being typed in before leaving edit mode
+            if (editProfile && document.activeElement && document.activeElement.blur) document.activeElement.blur();
+            setTimeout(() => setEditProfile(e => !e), 0);
+          }}
+          aria-label={editProfile ? "Done editing profile" : "Edit profile"}
+          style={{border:"none",background:editProfile ? C.sageDark : "transparent",
+            color:editProfile ? C.surface : C.sageDark,borderRadius:100,padding:editProfile ? "5px 14px" : "5px 4px",
+            fontFamily:FONT.ui,fontSize:13,fontWeight:600,cursor:"pointer",flexShrink:0}}>
+          {editProfile ? "Done" : "Edit"}
+        </button>
+      } />
+      {!editProfile && (() => {
+        const name = [profile.firstName, profile.lastName].filter(Boolean).join(" ");
+        const sexL = { female: "Female", male: "Male" }[profile.sex] || "";
+        const wTxt = wKg == null ? "" : units === "metric" ? wKg.toFixed(1) + " kg" : kgToLb(wKg).toFixed(1) + " lb";
+        const hTxt = hCm == null ? "" : units === "metric" ? Math.round(hCm) + " cm"
+          : cmToFtIn(hCm).ft + "\u2032" + cmToFtIn(hCm).in + "\u2033";
+        const rows = [["Name", name], ["Email", profile.email || ""], ["Age", profile.age ? String(profile.age) : ""],
+          ["Sex", sexL], ["Weight", wTxt], ["Height", hTxt]];
+        if (!rows.some(r => r[1])) {
+          return (
+            <Card style={{padding:"16px",marginBottom:14}}>
+              <div style={{fontSize:13,color:C.inkMid,lineHeight:1.5,marginBottom:10}}>
+                Add your name, age, weight and height. They're used for calorie and BMI estimates and never leave this phone.
+              </div>
+              <Btn label="Add details" primary onClick={() => { haptic(8); setEditProfile(true); }} />
+            </Card>
+          );
+        }
+        return (
+          <Card style={{padding:"2px 16px",marginBottom:14}}>
+            {rows.map(([l, v], i) => (
+              <div key={l} style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",gap:14,
+                padding:"12px 0",borderTop:i ? "1px solid " + C.lineSoft : "none"}}>
+                <span style={{fontSize:13,color:C.inkSoft,flexShrink:0}}>{l}</span>
+                <span style={{fontSize:14,color:v ? C.ink : C.inkMuted,textAlign:"right",
+                  overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",minWidth:0}}>
+                  {v || "Not set"}
+                </span>
+              </div>
+            ))}
+          </Card>
+        );
+      })()}
+      {editProfile && (<>
       <div style={{display:"flex",gap:10}}>
         <div style={{flex:1}}>
           <SettingsRow label="First name">
@@ -10560,49 +10609,12 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
           ))}
         </div>
         <div style={{fontSize:11,color:C.inkMuted,marginTop:6,lineHeight:1.4}}>
-          Optional — used only to improve the resting-calorie estimate below.
+          Optional — used only to improve the resting-calorie estimate in Stats.
         </div>
       </SettingsRow>
+      </>)}
 
-      {/* Units toggle */}
-      <SettingsRow label="Units">
-        <div style={{display:"flex",gap:6,background:C.surfaceAlt,borderRadius:11,padding:4}}>
-          {[["metric","Metric (kg, cm)"],["imperial","Imperial (lb, ft)"]].map(([u, lbl]) => (
-            <button key={u} onClick={() => switchUnits(u)}
-              style={{flex:1,padding:"8px 0",border:"none",cursor:"pointer",borderRadius:8,
-                fontFamily:FONT.ui,fontSize:12,fontWeight:600,
-                background:units === u ? C.surface : "transparent",
-                color:units === u ? C.ink : C.inkMuted,
-                boxShadow:units === u ? "0 1px 4px " + C.shadow : "none"}}>
-              {lbl}
-            </button>
-          ))}
-        </div>
-      </SettingsRow>
-
-      {/* Distance is its own choice (#v4.11.0): plenty of people weigh in kg and run in miles */}
-      <SettingsRow label="Distance">
-        <div style={{display:"flex",gap:6,background:C.surfaceAlt,borderRadius:11,padding:4}}>
-          {[["km","Kilometres"],["mi","Miles"]].map(([u, lbl]) => {
-            const on = (profile.distUnit === "mi" ? "mi" : "km") === u;
-            return (
-              <button key={u} onClick={() => { haptic(8); set("distUnit", u); }} aria-pressed={on}
-                style={{flex:1,padding:"8px 0",border:"none",cursor:"pointer",borderRadius:8,
-                  fontFamily:FONT.ui,fontSize:12,fontWeight:600,
-                  background:on ? C.surface : "transparent",
-                  color:on ? C.ink : C.inkMuted,
-                  boxShadow:on ? "0 1px 4px " + C.shadow : "none"}}>
-                {lbl}
-              </button>
-            );
-          })}
-        </div>
-        <div style={{fontSize:11,color:C.inkMuted,marginTop:6,lineHeight:1.4}}>
-          Changes distances, pace and speed everywhere. Swims stay metric, and
-          records keep their race distances (5K, 10K, half).
-        </div>
-      </SettingsRow>
-
+      {editProfile && (<>
       {/* Weight */}
       <SettingsRow label={"Weight (" + (units === "metric" ? "kg" : "lb") + ")"}>
         <ProfileInput seedKey={"weight-" + units + "-" + (wKg == null ? "" : wKg.toFixed(2))} type="number" width={140}
@@ -10650,8 +10662,49 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
         )}
       </SettingsRow>
 
+      </>)}
+
+      {/* Units toggle */}
+      <SettingsRow label="Units">
+        <div style={{display:"flex",gap:6,background:C.surfaceAlt,borderRadius:11,padding:4}}>
+          {[["metric","Metric (kg, cm)"],["imperial","Imperial (lb, ft)"]].map(([u, lbl]) => (
+            <button key={u} onClick={() => switchUnits(u)}
+              style={{flex:1,padding:"8px 0",border:"none",cursor:"pointer",borderRadius:8,
+                fontFamily:FONT.ui,fontSize:12,fontWeight:600,
+                background:units === u ? C.surface : "transparent",
+                color:units === u ? C.ink : C.inkMuted,
+                boxShadow:units === u ? "0 1px 4px " + C.shadow : "none"}}>
+              {lbl}
+            </button>
+          ))}
+        </div>
+      </SettingsRow>
+
+      {/* Distance is its own choice (#v4.11.0): plenty of people weigh in kg and run in miles */}
+      <SettingsRow label="Distance">
+        <div style={{display:"flex",gap:6,background:C.surfaceAlt,borderRadius:11,padding:4}}>
+          {[["km","Kilometres"],["mi","Miles"]].map(([u, lbl]) => {
+            const on = (profile.distUnit === "mi" ? "mi" : "km") === u;
+            return (
+              <button key={u} onClick={() => { haptic(8); set("distUnit", u); }} aria-pressed={on}
+                style={{flex:1,padding:"8px 0",border:"none",cursor:"pointer",borderRadius:8,
+                  fontFamily:FONT.ui,fontSize:12,fontWeight:600,
+                  background:on ? C.surface : "transparent",
+                  color:on ? C.ink : C.inkMuted,
+                  boxShadow:on ? "0 1px 4px " + C.shadow : "none"}}>
+                {lbl}
+              </button>
+            );
+          })}
+        </div>
+        <div style={{fontSize:11,color:C.inkMuted,marginTop:6,lineHeight:1.4}}>
+          Changes distances, pace and speed everywhere. Swims stay metric, and
+          records keep their race distances (5K, 10K, half).
+        </div>
+      </SettingsRow>
+
       {/* BMI and resting-calorie estimates now live in the Stats → Health section */}
-      {wKg && hCm && (
+      {editProfile && wKg && hCm && (
         <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,
           padding:"4px 2px 2px",marginBottom:4}}>
           See your BMI and resting-calorie estimates in the <strong>Stats</strong> tab,
