@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Cadence OCR check</title>
+<style>body{font:14px system-ui;margin:16px}pre{white-space:pre-wrap;background:#f3f3f3;padding:8px}</style></head>
+<body>
+<h1>Screenshot reader check</h1>
+<p>Loads the text reader exactly as Cadence does (generated from fitness_app.tsx by make_page.py)
+and reads two made-up screenshots. No personal data.</p>
+<div id="log"></div>
+<script>
+const OCR_FILES = {
+  lib:    "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js",
+  worker: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
+  core:   "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/tesseract-core-simd-lstm.wasm.js",
+  core0:  "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/tesseract-core-lstm.wasm.js",
+  lang:   "https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int",
+};
+const OCR_CACHE = "cadence-ocr";
+let ocrWorkerP = null;
+async function ocrCachedText(url) {
+  let c = null;
+  try { c = await caches.open(OCR_CACHE); } catch (e) { /* private mode: no Cache API */ }
+  let r = c ? await c.match(url) : null;
+  if (!r) {
+    r = await fetch(url, { mode: "cors" });
+    if (!r.ok) throw new Error("Download failed (" + r.status + ")");
+    if (c) { try { await c.put(url, r.clone()); } catch (e) { /* storage full: still usable now */ } }
+  }
+  return r.text();
+}
+function wasmSimd() {
+  try {
+    return WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11]));
+  } catch (e) { return false; }
+}
+async function ocrIsCached() {
+  try { const c = await caches.open(OCR_CACHE); return !!(await c.match(OCR_FILES.worker)); }
+  catch (e) { return false; }
+}
+function ocrWorker(onStatus) {
+  if (ocrWorkerP) return ocrWorkerP;
+  ocrWorkerP = (async () => {
+    const [lib, wk, core] = await Promise.all([
+      ocrCachedText(OCR_FILES.lib), ocrCachedText(OCR_FILES.worker),
+      ocrCachedText(wasmSimd() ? OCR_FILES.core : OCR_FILES.core0)]);
+    if (!window.Tesseract) {
+      await new Promise((res, rej) => {
+        const el = document.createElement("script");
+        el.src = URL.createObjectURL(new Blob([lib], { type: "application/javascript" }));
+        el.onload = res; el.onerror = () => rej(new Error("Text reader failed to load"));
+        document.head.appendChild(el);
+      });
+    }
+    const workerPath = URL.createObjectURL(new Blob([core, "\n;\n", wk], { type: "application/javascript" }));
+    return window.Tesseract.createWorker("eng", 1, {
+      workerPath, corePath: OCR_FILES.core, langPath: OCR_FILES.lang, workerBlobURL: true,
+      logger: m => {
+        if (!onStatus.current) return;
+        if (/language/i.test(m.status)) onStatus.current("Getting the English text model ready", m.progress);
+        else if (/recogni/i.test(m.status)) onStatus.current("Reading the screenshot", m.progress);
+      },
+    });
+  })();
+  ocrWorkerP.catch(() => { ocrWorkerP = null; });
+  return ocrWorkerP;
+}
+
+const log = (t) => { const p = document.createElement("pre"); p.textContent = t; document.getElementById("log").appendChild(p); return p; };
+(async () => {
+  const st = log("status: starting");
+  const status = { current: (m, p) => { st.textContent = "status: " + m + " " + Math.round((p || 0) * 100) + "%"; } };
+  try {
+    const cachedBefore = await ocrIsCached();
+    const t0 = performance.now();
+    const w = await ocrWorker(status);
+    log("cached before: " + cachedBefore + " | simd: " + wasmSimd() + " | ready in " + Math.round(performance.now() - t0) + " ms");
+    for (const f of ["fitness-dark.png", "fitness-light.png"]) {
+      const blob = await (await fetch(f)).blob();
+      const a = performance.now();
+      const { data } = await w.recognize(blob);
+      log("== " + f + " (" + Math.round(performance.now() - a) + " ms)\n" + data.text);
+    }
+    log("cached after: " + (await ocrIsCached()));
+    st.textContent = "status: DONE";
+  } catch (e) { st.textContent = "status: ERROR " + (e && e.message || e); }
+})();
+</script></body></html>
