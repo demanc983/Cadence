@@ -69,6 +69,42 @@ const ex = JSON.parse(store.logit_v1_custom_wk).custom_t.sections[0].exercises;
 eq("names tidied", ex[0].name, "DB Row");
 eq("sec suffix moved", [ex[2].name, ex[2].reps], ["Side Plank", "20 sec"]);
 
+// Workout screenshots: OCR'd / pasted text -> session (made-up figures)
+{
+  const fit = "9:41 ..ll ? 80\nOutdoor Run\n5.21KmM\n14 March 2026, 07:02-07:31 Q\nWorkout Details >\n" +
+    "Workout Time Distance\n0:28:42 5.21KM\nActive Kilocalories Total Kilocalories\nS412KCAL 470KCAL\n" +
+    "Elevation Gain Avg. Heart Rate\n31M 151BPM\nAvg. Cadence Avg. Pace\n170SPM 5'30\"/KM\nSummary Fitness+ Workout Sharing";
+  const p = L.parseWorkoutText(fit, "2026-12-23");
+  eq("fitness: fields", [p.title, p.date, p.start, p.durSecs, p.km, p.kcal, p.kcalTotal, p.hr],
+     ["Outdoor Run", "2026-03-14", "07:02", 1722, 5.21, 412, 470, 151]);
+  const s1 = L.screenshotSession(p);
+  eq("fitness: run session", [s1.type, s1.label, s1.duration, s1.distance, s1.calories, s1.avgHR, !!s1.pace],
+     ["run", "5.21km run", "28:42", 5.21, 412, 151, true]);
+  // Live Text copies labels and values one per line
+  const live = "Downhill Skiing\n3.00KM\nToday, 10:45-11:45\nWorkout Time\nActive Calories\n1:00:00\n364CAL\n" +
+    "Total Calories\nAvg Heart Rate\n400CAL\n96BPM";
+  const q = L.parseWorkoutText(live, "2026-12-23");
+  eq("pasted: fields", [q.title, q.date, q.durSecs, q.km, q.kcal, q.hr], ["Downhill Skiing", "2026-12-23", 3600, 3, 364, 96]);
+  const s2 = L.screenshotSession(q);
+  eq("pasted: sport session", [s2.type, s2.label], ["other", "3.00km Downhill Skiing"]);
+  // Strava-style "Label value" lines; title from the hint's form
+  const strava = "Morning Ride\nYesterday at 08:15\nDistance 32.4 km\nMoving Time 1:12:09\nElevation Gain 410 m\nCalories 845";
+  const r = L.parseWorkoutText(strava, "2026-12-23");
+  eq("strava: fields", [r.title, r.date, r.durSecs, r.km, r.kcal], ["Morning Ride", "2026-12-22", 4329, 32.4, 845]);
+  eq("strava: cycle", L.screenshotSession(r).label, "32.40km cycle");
+  // Pool swim in metres; a year-less date in the future means last year
+  const sw = "Pool Swim\n15 Dec\nWorkout Time Distance\n35:10 1,500M";
+  const w = L.parseWorkoutText(sw, "2026-01-05");
+  eq("swim: metres and year", [w.date, w.km, L.screenshotSession(w).label], ["2025-12-15", 1.5, "1.50km swim"]);
+  // What the reader returned for tools/test/ocr/fitness-dark.png in Chromium
+  const ocr = "Outdoor Cycle\n18.40KM\n\n4 November 2026, 17:05-17:52\nWorkout Details >\n\nWorkout Time Active Calories\n" +
+    "0:47:12 412CAL\nTotal Calories Avg Heart Rate\n468CAL 138BPM\nDistance\n\n18.40KM\n";
+  const o = L.parseWorkoutText(ocr, "2026-12-23"), os = L.screenshotSession(o);
+  eq("ocr page: session", [os.label, os.date, os.duration, os.calories, os.avgHR], ["18.40km cycle", "2026-11-04", "47:12", 412, 138]);
+  eq("strength label", L.screenshotSession({ title: "Traditional Strength Training", date: "2026-12-01", durSecs: 2400 }).label,
+     "Traditional Strength workout");
+}
+
 // Health import: daily resting / active calories (synthetic export)
 (async () => {
   const rec = (type, src, dev, d, s, e, v, unit = "kcal") =>

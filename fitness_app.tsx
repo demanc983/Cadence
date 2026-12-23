@@ -1086,7 +1086,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.20.0";
+const APP_VERSION = "v4.21.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -3341,365 +3341,421 @@ function WorkoutScreen({ workoutId, onFinish, onBack, wks, history, onSaveAsNew,
 
 
 /* ============================================================
-   STRAVA RUN SCANNER — reads a Strava activity screenshot
+   WORKOUT SCREENSHOTS (#v4.21.0)
+   A screenshot of a workout in Apple's Fitness app (or Strava, or similar)
+   is read on the phone by Tesseract, the open-source text reader, and the
+   text turned into a session. Nothing is uploaded: the reader is fetched
+   once from jsDelivr (about 5 MB) into the "cadence-ocr" cache, and works
+   offline after that. iOS gives a web app no text recognition of its own.
+   Pasted text (Live Text → Copy in Photos) goes through the same parser, so
+   it is also the fallback when the reader can't be fetched.
 ============================================================ */
-/* ============================================================
-   STRAVA RUN SCANNER
-   Uses the existing Health Paste parser — user pastes a
-   Claude-read summary instead of an unreliable API image call
-============================================================ */
-function StravaScanner({ open, onClose, onSave, profile, initialWalk }) {
-  const [phase,   setPhase]  = useState("idle"); // idle | scanning | confirm | manual
-  const [preview, setPreview] = useState(null);
-  const [parsed,  setParsed]  = useState(null);
-  const [saved,   setSaved]   = useState(false);
-  const [isWalk,  setIsWalk]  = useState(!!initialWalk);
-  const [fDist, setFDist] = useState("");
-  const [fTime, setFTime] = useState("");
-  const [fCal,  setFCal]  = useState("");
-  const [fHR,   setFHR]   = useState("");
-  const [fElev, setFElev] = useState("");
-  const [fDate, setFDate] = useState(todayISO());
-  const fileRef = useRef(null);
+const OCR_FILES = {
+  lib:    "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js",
+  worker: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
+  core:   "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/tesseract-core-simd-lstm.wasm.js",
+  core0:  "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/tesseract-core-lstm.wasm.js",
+  lang:   "https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int",
+};
+const OCR_CACHE = "cadence-ocr";
+const MONTHS = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"];
+// Words on these screens that are never the workout's name
+const OCR_NOT_TITLE = /^(summary|workout details?|fitness\+?|sharing|workout|effort|add effort|heart rate|splits|route|activity|map|kudos|results|stats|analysis|segments|today|yesterday)$/i;
+const OCR_LABELS = [
+  ["duration", /\b(workout time|moving time|elapsed time|total time|duration)\b/i],
+  ["active",   /\bactive (calories|kilocalories|energy)\b/i],
+  ["total",    /\btotal (calories|kilocalories|energy)\b/i],
+  ["hr",       /\bav(?:g|erage)\.? heart rate\b|\bavg hr\b/i],
+  ["distance", /\bdistance\b/i],
+  ["calories", /\bcalories\b/i],
+  ["pace",     /\bav(?:g|erage)\.? pace\b|\bpace\b/i],
+  ["elev",     /\belev(?:ation)?(?: gain)?\b/i],
+  ["cadence",  /\bav(?:g|erage)\.? cadence\b/i],
+  ["speed",    /\bav(?:g|erage)\.? speed\b/i],
+];
+// One value as it appears on screen: a clock time, or a number with a unit
+const OCR_VALUE = /(\d{1,2}:\d{2}:\d{2}|\d{1,3}:\d{2}(?!\d)|\d{1,2}'\d{1,2}"?(?:\s*\/\s*(?:km|mi))?|\d[\d,]*(?:\.\d+)?\s*(?:kcal|cal|bpm|km\/h|kph|mph|km|mi|spm|ft|m|w)?)(?![a-z])/gi;
 
-  // When the scanner is opened, default the run/walk toggle to the caller's choice
-  useEffect(() => { if (open) setIsWalk(!!initialWalk); }, [open]);
+function ocrNum(s) { const n = parseFloat(String(s).replace(/,/g, "")); return isNaN(n) ? null : n; }
+function ocrSecs(s) {
+  const p = String(s).split(":").map(Number);
+  if (p.some(isNaN)) return null;
+  return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1];
+}
+function ocrDistance(s) {
+  const m = /(\d[\d,]*(?:\.\d+)?)\s*(km|mi|m)\b/i.exec(String(s).replace(/(\d)\s*[kK]\s*[mM]+/, "$1km"));
+  if (!m) return null;
+  const v = ocrNum(m[1]), u = m[2].toLowerCase();
+  if (v == null) return null;
+  return u === "km" ? v : u === "mi" ? +(v * 1.60934).toFixed(3) : v / 1000;   // metres: pool swims
+}
 
-  function reset() {
-    setPhase("idle"); setPreview(null); setParsed(null); setSaved(false); setIsWalk(!!initialWalk);
-    setFDist(""); setFTime(""); setFCal(""); setFHR(""); setFElev(""); setFDate(todayISO());
-  }
-  function handleClose() { reset(); onClose(); }
+/* Text (OCR'd or pasted) → { title, date, start, durSecs, km, kcal, kcalTotal, hr }.
+   `today` resolves "Today" / "Yesterday" and years the screen leaves out. */
+function parseWorkoutText(text, today) {
+  const raw = String(text || "").replace(/[–—−]/g, "-").replace(/[|]/g, " ").replace(/\u00A0/g, " ");
+  const lines = raw.split(/\r?\n/).map(l => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const out = { title: null, date: null, start: null, durSecs: null, km: null, kcal: null, kcalTotal: null, hr: null };
+  const ref = today || todayISO();
 
-  // Parse individual field strings into a run object — pace & calories auto-derived
-  function parseFields(dist, time, cal, hr, elev, date, walk) {
-    const r = { date: date || todayISO() };
-    const dClean = (dist || "").trim().replace(",", ".");
-    const kmM = dClean.match(/([0-9]+\.?[0-9]*)\s*k/i);
-    const miM = dClean.match(/([0-9]+\.?[0-9]*)\s*mi/i);
-    if (kmM) r.distance_km = parseFloat(kmM[1]);
-    else if (miM) r.distance_km = +(parseFloat(miM[1]) * 1.60934).toFixed(2);
-    else { const plain = dClean.match(/^([0-9]+\.?[0-9]*)$/); if (plain) r.distance_km = distIn(parseFloat(plain[1])); }
-    const durM = time.match(/(\d{1,3}:\d{2}:\d{2}|\d{1,4}:\d{2})/);
-    if (durM) r.duration = durM[1];
-    // Pace auto-calculated from distance + moving time
-    if (r.distance_km && r.duration) r.pace = calcPace(r.distance_km, r.duration);
-    // Calories: use what's on screen if provided, else estimate from weight
-    const calM = cal.replace(/,/g,"").match(/([0-9]+)/);
-    if (calM) r.calories = parseInt(calM[1]);
-    else {
-      const est = estimateCalories({
-        kind: walk ? "walk" : "run", distanceKm: r.distance_km,
-        duration: r.duration, weightKg: profile && profile.weightKg,
-      });
-      if (est) { r.calories = est; r.caloriesEstimated = true; }
-    }
-    const hrM = hr.match(/([0-9]{2,3})/);
-    if (hrM) r.avg_hr = parseInt(hrM[1]);
-    const elevM = elev.match(/([0-9]+)/);
-    if (elevM) r.elevation_m = parseInt(elevM[1]);
-    return (r.distance_km || r.duration) ? r : null;
-  }
-
-  function updateParsed(dist, time, cal, hr, elev, date, walk) {
-    setParsed(parseFields(dist, time, cal, hr, elev, date, walk));
-  }
-
-  // Canvas-based text extraction — reads pixel rows to find number patterns
-  async function extractNumbers(dataUrl) {
-    return new Promise(resolve => {
-      const img = new Image();
-      img.onload = () => {
-        const W = Math.min(img.width, 900);
-        const scale = W / img.width;
-        const H = Math.round(img.height * scale);
-        const canvas = document.createElement("canvas");
-        canvas.width = W; canvas.height = H;
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, W, H);
-        const pixels = ctx.getImageData(0, 0, W, H).data;
-
-        // Build text-line brightness profile
-        // Split into 16 horizontal bands, find average brightness per band
-        const bands = 16;
-        const bH = Math.floor(H / bands);
-        const rows = [];
-        for (let b = 0; b < bands; b++) {
-          let dark = 0, light = 0;
-          for (let y = b*bH; y < Math.min((b+1)*bH, H); y++) {
-            for (let x = 0; x < W; x++) {
-              const i = (y*W+x)*4;
-              const lum = 0.299*pixels[i] + 0.587*pixels[i+1] + 0.114*pixels[i+2];
-              lum > 200 ? light++ : lum < 80 ? dark++ : null;
-            }
-          }
-          rows.push({ band:b, dark, light, contrast: Math.abs(dark-light) });
+  // Date and start time: "23 December 2026, 10:45-11:45", "Tue 23 Dec", "Today, 10:45"
+  let dateLine = -1;
+  lines.forEach((l, i) => {
+    if (out.date) return;
+    const m = /(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s*(\d{4})?/.exec(l)
+           || /([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{4})?/.exec(l);
+    let iso = null;
+    if (m) {
+      const first = /^\d/.test(m[1]);
+      const day = +(first ? m[1] : m[2]), mon = MONTHS.indexOf((first ? m[2] : m[1]).slice(0, 3).toLowerCase());
+      if (mon >= 0 && day >= 1 && day <= 31) {
+        let y = m[3] ? +m[3] : +ref.slice(0, 4);
+        iso = y + "-" + pad2(mon + 1) + "-" + pad2(day);
+        if (!m[3] && iso > ref) iso = (y - 1) + iso.slice(4);      // "23 Dec" seen in January
+      }
+    } else if (/\btoday\b/i.test(l)) iso = ref;
+    else if (/\byesterday\b/i.test(l)) iso = localISO(new Date(new Date(ref + "T12:00:00").getTime() - 86400000));
+    if (iso) {
+      out.date = iso; dateLine = i;
+      const t = /(\d{1,2}):(\d{2})\s*(?:-\s*(\d{1,2}):(\d{2}))?/.exec(l);
+      if (t) {
+        out.start = pad2(+t[1]) + ":" + t[2];
+        if (t[3] != null) {
+          let d = (+t[3] * 60 + +t[4]) - (+t[1] * 60 + +t[2]);
+          if (d <= 0) d += 1440;
+          out.rangeSecs = d * 60;
         }
+      }
+    }
+  });
 
-        // The bands with highest contrast have the most text
-        // Now extract actual number patterns from the canvas as a data URL
-        // and pass the row/column regions back so we can display them
-        const highContrast = rows.sort((a,b)=>b.contrast-a.contrast).slice(0,6).map(r=>r.band);
-
-        // Return band info for UI — actual numbers must come from user
-        resolve({ bands: highContrast, W, H });
-      };
-      img.src = dataUrl;
+  // Labels on one line, their values on the next (Fitness); or "Label value" on one line
+  const found = {};
+  const put = (k, v) => { if (found[k] == null && v != null && String(v).trim()) found[k] = String(v).trim(); };
+  const labelsIn = l => {
+    const hits = [];
+    OCR_LABELS.forEach(([k, re]) => {
+      const m = re.exec(l);
+      if (!m) return;
+      if (k === "calories" && /active|total/i.test(l.slice(Math.max(0, m.index - 8), m.index))) return;
+      if (k === "pace" && hits.some(h => h.k === "pace")) return;
+      if (hits.some(h => m.index >= h.at && m.index < h.end)) return;
+      hits.push({ k, at: m.index, end: m.index + m[0].length });
     });
+    return hits.sort((x, y) => x.at - y.at);
+  };
+  const valuesIn = l => (l.match(OCR_VALUE) || []).filter(v => /\d/.test(v));
+  for (let i = 0; i < lines.length; i++) {
+    let hits = labelsIn(lines[i]);
+    if (!hits.length) continue;
+    const rest = lines[i].slice(hits[hits.length - 1].end);
+    if (hits.length === 1 && valuesIn(rest).length) { put(hits[0].k, valuesIn(rest)[0]); continue; }
+    /* Labels on one or more lines, then their values on the lines after —
+       Fitness puts two of each side by side; Live Text copies them one per line */
+    let j = i + 1;
+    while (j < lines.length && labelsIn(lines[j]).length && !valuesIn(lines[j]).length) hits = hits.concat(labelsIn(lines[j++]));
+    let vals = [];
+    while (j < lines.length && vals.length < hits.length && !labelsIn(lines[j]).length && valuesIn(lines[j]).length) vals = vals.concat(valuesIn(lines[j++]));
+    i = Math.max(i, j - 1);
+    if (vals.length === hits.length) hits.forEach((h, k) => put(h.k, vals[k]));
+    else if (vals.length) {
+      // Unequal counts: give each label the first value of a fitting shape
+      const pool = vals.slice();
+      hits.forEach(h => {
+        const want = h.k === "duration" ? /:/ : h.k === "hr" ? /bpm/i
+          : (h.k === "active" || h.k === "total" || h.k === "calories") ? /cal/i
+          : h.k === "distance" ? /\d\s*(km|mi|m)\b/i : null;
+        const at = want ? pool.findIndex(v => want.test(v)) : -1;
+        if (at >= 0) put(h.k, pool.splice(at, 1)[0]);
+      });
+    }
   }
 
-  async function handleFile(file) {
+  if (found.duration) out.durSecs = ocrSecs((/\d+(?::\d{2}){1,2}/.exec(found.duration) || [])[0] || "");
+  if (found.distance) out.km = ocrDistance(found.distance);
+  if (found.active || found.calories) out.kcal = ocrNum((/\d[\d,]*/.exec(found.active || found.calories) || [])[0]);
+  if (found.total) out.kcalTotal = ocrNum((/\d[\d,]*/.exec(found.total) || [])[0]);
+  if (found.hr) out.hr = ocrNum((/\d{2,3}/.exec(found.hr) || [])[0]);
+
+  // Fallbacks when a label was misread: first value of each shape anywhere
+  const all = raw;
+  if (out.kcal == null) { const m = /(\d[\d,]*)\s*k?cal\b/i.exec(all); if (m) out.kcal = ocrNum(m[1]); }
+  if (out.hr == null)   { const m = /(\d{2,3})\s*bpm\b/i.exec(all);  if (m) out.hr = +m[1]; }
+  if (out.km == null)   out.km = ocrDistance(lines.find(l => /\d\s*[kK]\s*[mM]|\d\s*mi\b/.test(l)) || "");
+  if (out.durSecs == null) {
+    const m = lines.filter((l, i) => i !== dateLine).join(" ").match(/\b\d{1,2}:\d{2}:\d{2}\b/);
+    if (m) out.durSecs = ocrSecs(m[0]);
+    else if (out.rangeSecs) out.durSecs = out.rangeSecs;
+  }
+
+  // The workout's name: the first plain line above the date (or above the first label)
+  const firstLabel = lines.findIndex(l => OCR_LABELS.some(([, re]) => re.test(l)));
+  const stop = dateLine >= 0 ? dateLine : firstLabel >= 0 ? firstLabel : lines.length;
+  for (let i = 0; i < stop; i++) {
+    const l = lines[i].replace(/[^A-Za-z +&'-]/g, "").replace(/\s+/g, " ").trim();
+    if (l.length < 3 || !/[a-z]{2}/.test(l) || OCR_NOT_TITLE.test(l)) continue;
+    if (/^\d/.test(lines[i]) || /\d\s*(km|mi)\b/i.test(lines[i])) continue;
+    if (l.split(" ").length > 5) continue;
+    out.title = l.replace(/\b([a-z])/g, (m, c, at) => (at === 0 || l[at - 1] === " ") ? c.toUpperCase() : c);
+    break;
+  }
+  delete out.rangeSecs;
+  return out;
+}
+
+/* A parsed screenshot → a session, shaped exactly as a Health import would
+   shape the same workout (so the next import recognises and replaces it). */
+function screenshotSession(p, hint) {
+  const title = (p.title || "").trim();
+  const camel = title.replace(/\b(\w)/g, c => c.toUpperCase()).replace(/\s+/g, "");
+  let kind = title ? healthTypeToKind(camel) : "workout";
+  if (kind === "workout") {
+    if (/\brun\b|jog/i.test(title)) kind = "run";           // Fitness: "Outdoor Run", "Pool Swim"…
+    else if (/swim/i.test(title)) kind = "swim";
+    else if (/\bwalk|\bhike/i.test(title)) kind = "walk";
+    else if (/\bride\b|bike|cycle/i.test(title)) kind = "cycle";
+    else if (!title && hint) kind = hint;
+  }
+  const s = kindToSession(kind, { date: p.date, distance: p.km, durationMin: p.durSecs ? p.durSecs / 60 : null,
+    calories: p.kcal != null ? p.kcal : p.kcalTotal, avgHR: p.hr }, 0);
+  const pretty = title || (kind.charAt(0).toUpperCase() + kind.slice(1));
+  if (kind === "cycle") s.label = (p.km ? (+p.km).toFixed(2) + "km " : "") + "cycle";
+  if (kind === "swim")  s.label = (p.km ? (+p.km).toFixed(2) + "km " : "") + "swim";
+  if (/interval|hiit/i.test(title)) s.hiit = true;
+  if (kind === "core") s.label = pretty;
+  if (kind === "strength" && !s.hiit) s.label = pretty.replace(/\s*Training$/i, "") + " workout";
+  if (s.hiit) s.label = "HIIT workout";
+  /* Any other sport is filed the way the Other form files it — type "other",
+     "3.00km Downhill Skiing" — so its card shows time and distance. The
+     duplicate check treats "other" and Health's "Skiing workout" as one kind,
+     so the Health import still replaces it later. */
+  if (kind === "workout") {
+    s.type = "other";
+    s.label = (p.km ? (+p.km).toFixed(2) + "km " : "") + pretty;
+  }
+  if (kind === "run" || kind === "walk") s.pace = p.km && s.duration ? calcPace(p.km, s.duration) : null;
+  s.id = Date.now();
+  s.note = "From a screenshot";
+  if (title) s.healthType = title;
+  if (p.start) s.startClock = p.start;
+  return s;
+}
+
+/* The text reader, fetched once and kept in the "cadence-ocr" cache. The
+   library, its worker and the wasm core are joined into one same-origin blob
+   so nothing is loaded from a cross-origin worker script (which browsers
+   refuse) and nothing depends on the service worker seeing a worker's
+   requests. The language data is cached by the reader itself (IndexedDB). */
+let ocrWorkerP = null;
+async function ocrCachedText(url) {
+  let c = null;
+  try { c = await caches.open(OCR_CACHE); } catch (e) { /* private mode: no Cache API */ }
+  let r = c ? await c.match(url) : null;
+  if (!r) {
+    r = await fetch(url, { mode: "cors" });
+    if (!r.ok) throw new Error("Download failed (" + r.status + ")");
+    if (c) { try { await c.put(url, r.clone()); } catch (e) { /* storage full: still usable now */ } }
+  }
+  return r.text();
+}
+function wasmSimd() {
+  try {
+    return WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11]));
+  } catch (e) { return false; }
+}
+async function ocrIsCached() {
+  try { const c = await caches.open(OCR_CACHE); return !!(await c.match(OCR_FILES.worker)); }
+  catch (e) { return false; }
+}
+function ocrWorker(onStatus) {
+  if (ocrWorkerP) return ocrWorkerP;
+  ocrWorkerP = (async () => {
+    const [lib, wk, core] = await Promise.all([
+      ocrCachedText(OCR_FILES.lib), ocrCachedText(OCR_FILES.worker),
+      ocrCachedText(wasmSimd() ? OCR_FILES.core : OCR_FILES.core0)]);
+    if (!window.Tesseract) {
+      await new Promise((res, rej) => {
+        const el = document.createElement("script");
+        el.src = URL.createObjectURL(new Blob([lib], { type: "application/javascript" }));
+        el.onload = res; el.onerror = () => rej(new Error("Text reader failed to load"));
+        document.head.appendChild(el);
+      });
+    }
+    const workerPath = URL.createObjectURL(new Blob([core, "\n;\n", wk], { type: "application/javascript" }));
+    return window.Tesseract.createWorker("eng", 1, {
+      workerPath, corePath: OCR_FILES.core, langPath: OCR_FILES.lang, workerBlobURL: true,
+      logger: m => {
+        if (!onStatus.current) return;
+        if (/language/i.test(m.status)) onStatus.current("Getting the English text model ready", m.progress);
+        else if (/recogni/i.test(m.status)) onStatus.current("Reading the screenshot", m.progress);
+      },
+    });
+  })();
+  ocrWorkerP.catch(() => { ocrWorkerP = null; });
+  return ocrWorkerP;
+}
+function ocrRelease() {
+  const p = ocrWorkerP; ocrWorkerP = null;
+  if (p) p.then(w => w.terminate()).catch(() => {});
+}
+/* The sheet: pick a screenshot → it's read → check the figures → save.
+   `hint` is the kind the person started from (run, walk, cycle…), used only
+   when the screenshot doesn't say. */
+function ScreenshotLogSheet({ open, onClose, day, hint, onSave }) {
+  const [phase, setPhase]   = useState("pick");       // pick | reading | review | paste
+  const [preview, setPrev]  = useState(null);
+  const [status, setStatus] = useState({ msg: "", p: 0 });
+  const [cached, setCached] = useState(true);
+  const [err, setErr]       = useState(null);
+  const [paste, setPaste]   = useState("");
+  const [f, setF]           = useState(null);
+  const [fromShot, setFromShot] = useState(false);
+  const fileRef = useRef(null);
+  const statusRef = useRef(null);
+  statusRef.current = (msg, p) => setStatus({ msg, p: p || 0 });
+
+  useEffect(() => {
+    if (open) { setPhase("pick"); setPrev(null); setErr(null); setPaste(""); setF(null);
+      ocrIsCached().then(setCached); }
+    else ocrRelease();
+  }, [open]);
+
+  function apply(p) {
+    if (p.durSecs == null && p.kcal == null && p.km == null) {
+      setErr("Couldn't find workout figures in that. Try another screenshot, or paste the text below.");
+      setPhase("paste"); return;
+    }
+    const swim = /swim/i.test(p.title || "") || hint === "swim";
+    setFromShot(!!p.date && p.date !== day);
+    setF({
+      title: p.title || "", date: p.date || day || todayISO(), start: p.start || null,
+      dur: p.durSecs ? (p.durSecs >= 3600 ? Math.floor(p.durSecs / 3600) + ":" : "")
+        + (p.durSecs >= 3600 ? pad2(Math.floor(p.durSecs % 3600 / 60)) : Math.floor(p.durSecs / 60))
+        + ":" + pad2(p.durSecs % 60) : "",
+      dist: p.km != null ? String(+(swim ? p.km : distOut(p.km)).toFixed(2)) : "",
+      kcal: p.kcal != null ? String(p.kcal) : p.kcalTotal != null ? String(p.kcalTotal) : "",
+      hr: p.hr != null ? String(p.hr) : "", swim,
+    });
+    setErr(null); setPhase("review");
+  }
+  async function read(file) {
     if (!file) return;
-    const r = new FileReader();
-    r.onload = async e => {
-      const dataUrl = e.target.result;
-      setPreview(dataUrl);
-      setPhase("scanning");
-      await extractNumbers(dataUrl); // runs canvas analysis
-      // Move straight to confirm with empty fields — user sees image + fields side by side
-      setPhase("confirm");
-    };
-    r.readAsDataURL(file);
+    setPrev(URL.createObjectURL(file)); setErr(null); setPhase("reading");
+    setStatus({ msg: cached ? "Reading the screenshot" : "Downloading the text reader (first time only, about 5 MB)", p: 0 });
+    try {
+      const w = await ocrWorker(statusRef);
+      statusRef.current("Reading the screenshot", 0);
+      /* The screenshot as it is: greyscale or inverted copies lost the red
+         calorie figures on Fitness's dark screens; the reader's own
+         thresholding handles coloured text on black better */
+      const { data } = await w.recognize(file);
+      setCached(true);
+      apply(parseWorkoutText(data.text, day || todayISO()));
+    } catch (e) {
+      setErr((navigator.onLine === false && !cached)
+        ? "The text reader needs the internet the first time. Paste the text instead, or try again once you're online."
+        : "Couldn't read that screenshot (" + (e && e.message || "error") + "). Paste the text instead:");
+      setPhase("paste");
+    }
   }
-
-  function handleSave() {
-    if (!parsed) return;
-    const dist = parsed.distance_km;
-    const verb = isWalk ? "walk" : "run";
-    onSave({
-      id: Date.now(), type: "run",
-      label: dist ? dist + "km " + verb : (isWalk ? "Walk" : "Run"),
-      date: parsed.date,
-      distance: dist || null,
-      duration: parsed.duration || null,
-      pace: parsed.pace || null,
-      elevation: parsed.elevation_m || null,
-      calories: parsed.calories || 0,
-      caloriesEstimated: parsed.caloriesEstimated || false,
-      avgHR: parsed.avg_hr || null,
-      note: "Via screenshot",
-    });
-    setSaved(true);
-    setTimeout(() => { reset(); onClose(); }, 1200);
-  }
-
-  const StatRow = ({ icon, label, value, col }) => {
-    if (!value) return null;
-    return (
-      <div style={{display:"flex",alignItems:"center",gap:10,padding:"6px 0",
-        borderBottom:"1px solid "+C.lineSoft}}>
-        <Ic n={icon} sz={13} col={col||C.sky}/>
-        <div style={{flex:1}}>
-          <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",letterSpacing:"0.07em"}}>{label}</div>
-          <div style={{fontSize:13,fontWeight:700,color:C.ink,marginTop:1}}>{value}</div>
-        </div>
-        <Ic n="check" sz={13} col={C.sage} sw={2.5}/>
-      </div>
-    );
+  const upd = (k, v) => setF(p => ({ ...p, [k]: v }));
+  const kindOf = t => {
+    const probe = screenshotSession({ title: t, date: "2000-01-01" }, hint);
+    return actCfg(probe).label;
   };
 
-  const fieldGrid = (
-    <div>
-      {/* Activity type toggle — used for the calorie estimate */}
-      <div style={{display:"flex",gap:6,background:C.surfaceAlt,borderRadius:10,
-        padding:4,marginBottom:10}}>
-        {[["run","🏃 Run"],["walk","🚶 Walk"]].map(([id, lbl]) => {
-          const active = (id === "walk") === isWalk;
-          return (
-            <button key={id} onClick={() => { const w = id === "walk"; setIsWalk(w);
-              updateParsed(fDist, fTime, fCal, fHR, fElev, fDate, w); }}
-              style={{flex:1,padding:"7px 0",border:"none",cursor:"pointer",borderRadius:7,
-                fontFamily:FONT.ui,fontSize:12,fontWeight:600,
-                background:active ? C.surface : "transparent",
-                color:active ? C.ink : C.inkMuted,
-                boxShadow:active ? "0 1px 4px " + C.shadow : "none"}}>
-              {lbl}
-            </button>
-          );
-        })}
-      </div>
-      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
-        {[
-          {label:"Distance",    ph:isMi() ? "1.62mi" : "2.61km",  val:fDist, set:v=>{setFDist(v);updateParsed(v,fTime,fCal,fHR,fElev,fDate,isWalk);}},
-          {label:"Moving Time", ph:"14:02",   val:fTime, set:v=>{setFTime(v);updateParsed(fDist,v,fCal,fHR,fElev,fDate,isWalk);}},
-          {label:"Calories",    ph:"auto",    val:fCal,  set:v=>{setFCal(v); updateParsed(fDist,fTime,v,fHR,fElev,fDate,isWalk);}},
-          {label:"Avg HR",      ph:"149",     val:fHR,   set:v=>{setFHR(v);  updateParsed(fDist,fTime,fCal,v,fElev,fDate,isWalk);}},
-          {label:"Elevation",   ph:"19m",     val:fElev, set:v=>{setFElev(v);updateParsed(fDist,fTime,fCal,fHR,v,fDate,isWalk);}},
-        ].map(f=>(
-          <div key={f.label}>
-            <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
-              letterSpacing:"0.08em",marginBottom:3,fontWeight:600}}>{f.label}</div>
-            <input value={f.val} onChange={e=>f.set(e.target.value)} placeholder={f.ph}
-              style={{width:"100%",background:C.surfaceAlt,border:"1.5px solid "+C.line,
-                borderRadius:10,padding:"8px 10px",fontSize:13,color:C.ink,outline:"none",
-                fontFamily:"monospace",boxSizing:"border-box"}}
-              onFocus={e=>e.target.style.borderColor=C.sky}
-              onBlur={e=>e.target.style.borderColor=C.line}
-            />
-          </div>
-        ))}
-      </div>
-      <div>
-        <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
-          letterSpacing:"0.08em",marginBottom:3,fontWeight:600}}>Date</div>
-        <input type="date" value={fDate}
-          onChange={e=>{setFDate(e.target.value);updateParsed(fDist,fTime,fCal,fHR,fElev,e.target.value,isWalk);}}
-          style={{width:"100%",background:C.surfaceAlt,border:"1.5px solid "+C.line,
-            borderRadius:10,padding:"8px 10px",fontSize:13,color:C.ink,outline:"none",
-            fontFamily:FONT.ui,boxSizing:"border-box"}}
-        />
-      </div>
-      {/* Live derived preview: pace + calorie estimate */}
-      {parsed && (parsed.pace || parsed.caloriesEstimated) && (
-        <div style={{display:"flex",gap:8,marginTop:10}}>
-          {parsed.pace && (
-            <div style={{flex:1,background:C.sageFog,borderRadius:10,padding:"8px 10px"}}>
-              <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
-                letterSpacing:"0.07em",fontWeight:600}}>Pace (auto)</div>
-              <div style={{fontSize:15,fontWeight:700,color:C.sageDark,marginTop:1}}>{sessPace({pace:parsed.pace,distance:parsed.distance_km,duration:parsed.duration})}</div>
-            </div>
-          )}
-          {parsed.caloriesEstimated && (
-            <div style={{flex:1,background:C.sageFog,borderRadius:10,padding:"8px 10px"}}>
-              <div style={{fontSize:11,color:C.inkMuted,textTransform:"uppercase",
-                letterSpacing:"0.07em",fontWeight:600}}>Calories (est.)</div>
-              <div style={{fontSize:15,fontWeight:700,color:C.terracotta,marginTop:1}}>~{parsed.calories}</div>
-            </div>
-          )}
-        </div>
-      )}
-      {parsed && parsed.caloriesEstimated && !(profile && profile.weightKg) && (
-        <div style={{fontSize:11,color:C.inkMuted,marginTop:8,lineHeight:1.4}}>
-          Add your weight in Settings for a calorie estimate.
-        </div>
-      )}
-    </div>
-  );
-
   return (
-    <Sheet open={open} onClose={handleClose} title="Log a Run">
-      {saved ? (
-        <div className="pi" style={{textAlign:"center",padding:"32px 0"}}>
-          <div style={{fontSize:56,marginBottom:12}}>{"🏃"}</div>
-          <div style={{fontFamily:FONT.display,fontSize:24,color:C.sageDark}}>Run logged!</div>
-        </div>
-      ) : (
+    <Sheet open={open} onClose={onClose} title="Add from a screenshot">
+      <input ref={fileRef} type="file" accept="image/*" style={{display:"none"}}
+        onChange={e => { const fl = e.target.files && e.target.files[0]; e.target.value = ""; read(fl); }} />
+      {preview && phase !== "pick" && (
+        <img src={preview} alt="Your screenshot" style={{display:"block",maxWidth:"100%",maxHeight:phase === "review" ? 150 : 240,
+          margin:"0 auto 14px",borderRadius:10,objectFit:"contain"}} />
+      )}
+
+      {phase === "pick" && (
         <div>
-
-          {/* IDLE — upload prompt */}
-          {phase==="idle" && (
-            <div>
-              <div style={{fontSize:12,color:C.inkMid,lineHeight:1.6,marginBottom:14}}>
-                Upload a screenshot of your Strava run stats — the app will read the numbers and ask you to confirm before saving.
-              </div>
-              <div onClick={()=>fileRef.current&&fileRef.current.click()}
-                style={{border:"2px dashed "+C.line,borderRadius:16,padding:"28px 16px",
-                  textAlign:"center",cursor:"pointer",background:C.surfaceAlt,
-                  display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:8}}>
-                <div style={{fontSize:40}}>{"📲"}</div>
-                <div style={{fontSize:13,fontWeight:600,color:C.ink}}>Tap to upload screenshot</div>
-                <div style={{fontSize:11,color:C.inkMuted}}>Strava · Apple Fitness · Garmin</div>
-              </div>
-              <input ref={fileRef} type="file" accept="image/*" style={{display:"none"}}
-                onChange={e=>e.target.files&&e.target.files[0]&&handleFile(e.target.files[0])}/>
+          <div style={{fontSize:13,color:C.inkMid,lineHeight:1.55,marginBottom:14}}>
+            Pick a screenshot of a workout's summary, from Apple Fitness, Strava or similar. The figures are read on
+            this phone and filled in for you to check.
+          </div>
+          <Btn label="Choose screenshot" primary full icon="plus" onClick={() => { haptic(8); fileRef.current && fileRef.current.click(); }} />
+          {!cached && (
+            <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:10,textAlign:"center"}}>
+              The first time, the text reader downloads (about 5 MB). After that it works offline.
             </div>
           )}
-
-          {/* SCANNING */}
-          {phase==="scanning" && (
-            <div style={{textAlign:"center",padding:"40px 0"}}>
-              <div style={{fontSize:40,marginBottom:14,animation:"pulse 1.2s ease-in-out infinite"}}>{"🔍"}</div>
-              <div style={{fontFamily:FONT.display,fontSize:20,color:C.ink}}>Analysing image...</div>
-            </div>
-          )}
-
-          {/* CONFIRM — image + stats side by side */}
-          {phase==="confirm" && (
-            <div>
-              {/* Screenshot stays visible */}
-              {preview && (
-                <div style={{marginBottom:14,borderRadius:12,overflow:"hidden",border:"1px solid "+C.line}}>
-                  <img src={preview} alt="run"
-                    style={{width:"100%",maxHeight:180,objectFit:"contain",display:"block",background:"#000"}}/>
-                </div>
-              )}
-
-              {/* If stats detected — show approve card first */}
-              {parsed ? (
-                <div>
-                  <div style={{background:C.sageFog,borderRadius:14,border:"1px solid "+C.sagePale,
-                    padding:"8px 14px",marginBottom:14}} className="hp">
-                    <div style={{fontSize:11,fontWeight:700,color:C.sage,textTransform:"uppercase",
-                      letterSpacing:"0.1em",paddingBottom:4,marginBottom:2,
-                      borderBottom:"1px solid "+C.sagePale,display:"flex",justifyContent:"space-between"}}>
-                      <span>{"✓"} Confirm your run</span>
-                      <span style={{fontWeight:400,color:C.inkMuted}}>{fmtDate(parsed.date)}</span>
-                    </div>
-                    <StatRow icon="run"   label="Distance"  value={parsed.distance_km?distNum(parsed.distance_km)+" "+DIST_UNIT:null} col={C.sky}/>
-                    <StatRow icon="timer" label="Duration"  value={parsed.duration} col={C.sageDark}/>
-                    <StatRow icon="steps" label="Pace"      value={sessPace({pace:parsed.pace,distance:parsed.distance_km,duration:parsed.duration})} col={C.sageDark}/>
-                    <StatRow icon="steps" label="Elevation" value={parsed.elevation_m?parsed.elevation_m+" m":null} col={C.inkSoft}/>
-                    <StatRow icon="fire"  label="Calories"  value={parsed.calories?parsed.calories+" kcal":null} col={C.terracotta}/>
-                    <StatRow icon="hr"    label="Avg HR"    value={parsed.avg_hr?parsed.avg_hr+" bpm":null} col={C.heartRed}/>
-                  </div>
-                  <div style={{display:"flex",gap:10,marginBottom:14}}>
-                    <Btn label="Edit" onClick={()=>setPhase("manual")} style={{flex:1}}/>
-                    <Btn label="Save Run" onClick={handleSave} primary style={{flex:2}} icon="run"/>
-                  </div>
-                </div>
-              ) : (
-                <div style={{background:"#FFF3EE",border:"1px solid #F5C8B0",borderRadius:12,
-                  padding:"11px 14px",marginBottom:14,fontSize:12,color:C.inkMid,lineHeight:1.5}}>
-                  The app couldn't automatically read numbers from this image. Type them in from the screenshot above.
-                </div>
-              )}
-
-              {/* Compact field entry — collapsed if stats already confirmed */}
-              {!parsed && (
-                <div>
-                  {fieldGrid}
-                  <div style={{display:"flex",gap:10,marginTop:14}}>
-                    <Btn label="Back" onClick={()=>{setPreview(null);setPhase("idle");}} style={{flex:1}}/>
-                    <Btn label="Save Run" onClick={handleSave} primary disabled={!parsed} style={{flex:2}} icon="run"/>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* MANUAL — editing confirmed stats */}
-          {phase==="manual" && (
-            <div>
-              {preview && (
-                <div style={{marginBottom:12,borderRadius:12,overflow:"hidden",border:"1px solid "+C.line}}>
-                  <img src={preview} alt="run"
-                    style={{width:"100%",maxHeight:140,objectFit:"contain",display:"block",background:"#000"}}/>
-                </div>
-              )}
-              {fieldGrid}
-              {parsed && (
-                <div style={{background:C.sageFog,borderRadius:12,border:"1px solid "+C.sagePale,
-                  padding:"6px 14px",marginTop:12,marginBottom:4}}>
-                  <StatRow icon="run"   label="Distance"  value={parsed.distance_km?distNum(parsed.distance_km)+" "+DIST_UNIT:null} col={C.sky}/>
-                  <StatRow icon="timer" label="Duration"  value={parsed.duration} col={C.sageDark}/>
-                  <StatRow icon="steps" label="Pace"      value={sessPace({pace:parsed.pace,distance:parsed.distance_km,duration:parsed.duration})} col={C.sageDark}/>
-                  <StatRow icon="fire"  label="Calories"  value={parsed.calories?parsed.calories+" kcal":null} col={C.terracotta}/>
-                  <StatRow icon="hr"    label="Avg HR"    value={parsed.avg_hr?parsed.avg_hr+" bpm":null} col={C.heartRed}/>
-                </div>
-              )}
-              <div style={{display:"flex",gap:10,marginTop:12}}>
-                <Btn label="Back" onClick={()=>setPhase("confirm")} style={{flex:1}}/>
-                <Btn label="Save Run" onClick={handleSave} primary disabled={!parsed} style={{flex:2}} icon="run"/>
-              </div>
-            </div>
-          )}
-
+          <button onClick={() => { setPhase("paste"); setErr(null); }}
+            style={{display:"block",margin:"14px auto 0",background:"none",border:"none",color:C.sageDark,
+              fontFamily:FONT.ui,fontSize:12,fontWeight:600,cursor:"pointer"}}>
+            Paste the text instead
+          </button>
         </div>
       )}
+
+      {phase === "reading" && (
+        <div role="status" aria-live="polite" style={{textAlign:"center",padding:"6px 0 10px"}}>
+          <div style={{fontSize:13,color:C.inkMid,marginBottom:10}}>{status.msg}…</div>
+          <div style={{height:6,borderRadius:3,background:C.surfaceAlt,overflow:"hidden"}}>
+            <div style={{height:"100%",width:Math.max(6, Math.round((status.p || 0) * 100)) + "%",
+              background:C.sage,transition:"width 0.3s"}} />
+          </div>
+        </div>
+      )}
+
+      {phase === "paste" && (
+        <div>
+          {err && <div style={{fontSize:12,color:C.terracotta,lineHeight:1.5,marginBottom:10}}>{err}</div>}
+          <div style={{fontSize:12,color:C.inkSoft,lineHeight:1.55,marginBottom:8}}>
+            In Photos, open the screenshot, press and hold on its text, tap <strong>Select All</strong> then
+            <strong> Copy</strong>, and paste it here.
+          </div>
+          <textarea value={paste} onChange={e => setPaste(e.target.value)} rows={6}
+            placeholder={"Downhill Skiing\n23 December 2026, 10:45-11:45\nWorkout Time  Active Calories\n1:00:00  364CAL"}
+            style={{width:"100%",boxSizing:"border-box",background:C.surfaceAlt,border:"1.5px solid " + C.line,
+              borderRadius:12,padding:"10px 12px",fontSize:13,color:C.ink,fontFamily:FONT.ui,marginBottom:10}} />
+          <div style={{display:"flex",gap:10}}>
+            <Btn label="Choose screenshot" onClick={() => fileRef.current && fileRef.current.click()} style={{flex:1}} />
+            <Btn label="Use this text" primary disabled={!paste.trim()} style={{flex:1}}
+              onClick={() => apply(parseWorkoutText(paste, day || todayISO()))} />
+          </div>
+        </div>
+      )}
+
+      {phase === "review" && f && (() => {
+        const p = { title: f.title.trim(), date: f.date, start: f.start,
+          durSecs: f.dur ? durToSeconds(f.dur) : null,
+          km: +f.dist ? (f.swim ? +f.dist : distIn(+f.dist)) : null,
+          kcal: f.kcal !== "" ? +f.kcal : null, hr: f.hr !== "" ? +f.hr : null };
+        const ok = p.date && (p.durSecs || p.km);
+        return (
+          <div>
+            <Field label="Activity" value={f.title} onChange={v => upd("title", v)} placeholder="Downhill Skiing, Outdoor Run…" />
+            <div style={{fontSize:11,color:C.inkMuted,margin:"-8px 0 12px"}}>
+              Saved as <strong style={{color:C.inkMid}}>{kindOf(f.title)}</strong>
+            </div>
+            <Field label="Date" type="date" value={f.date} onChange={v => { upd("date", v); setFromShot(false); }} />
+            {fromShot && (
+              <div style={{fontSize:11,color:C.terracotta,margin:"-8px 0 12px"}}>
+                Date taken from the screenshot, not the day you tapped.
+              </div>
+            )}
+            <Field label="Duration" value={f.dur} onChange={v => upd("dur", v)} placeholder="1:00:00" />
+            <Field label="Distance" type="number" value={f.dist} onChange={v => upd("dist", v)}
+              placeholder="optional" unit={f.swim ? "km" : DIST_UNIT} />
+            <Field label="Active calories" type="number" value={f.kcal} onChange={v => upd("kcal", v)} unit="kcal" />
+            <Field label="Avg heart rate" type="number" value={f.hr} onChange={v => upd("hr", v)} unit="bpm" placeholder="optional" />
+            <div style={{display:"flex",gap:10,marginTop:4}}>
+              <Btn label="Another" onClick={() => fileRef.current && fileRef.current.click()} style={{flex:1}} />
+              <Btn label="Save" primary icon="check" disabled={!ok} style={{flex:2}}
+                onClick={() => { haptic([10, 30, 12]); onSave(screenshotSession(p, hint)); }} />
+            </div>
+          </div>
+        );
+      })()}
     </Sheet>
   );
 }
-
 
 /* ============================================================
    LIVE WORKOUT BUILDER — search the library, set params, group supersets
@@ -5276,7 +5332,9 @@ const isCoreSession = s =>
 function goalCounts(list) {
   const RING_ACTS = [ACT.strength, ACT.run, ACT.walk, ACT.core];
   return {
-    strength: list.filter(s => (s.type === "workout" || s.type === "strength") && !isCoreSession(s)).length,
+    // Imported sports (type "workout", e.g. "Rowing workout") are Other, not strength (#v4.21.0)
+    strength: list.filter(s => (s.type === "workout" || s.type === "strength") && !isCoreSession(s)
+                              && actCfg(s) !== ACT.other).length,
     runs:     list.filter(s => s.type === "run" && !/walk|cycle|swim/i.test(s.label || "")).length,
     walks:    list.filter(s => s.type === "run" && /walk/i.test(s.label || "")).length,
     mobility: list.filter(isCoreSession).length,
@@ -5367,7 +5425,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
   const [modal,      setModal]      = useState(null);   // null | workout | run | stats
   const [logKind,    setLogKind]    = useState("run");  // run | walk — which the run sheet logs
   const [wkFilter,   setWkFilter]   = useState(null);   // strength | mobility — filters the workout picker
-  const [showStrava, setShowStrava] = useState(false);
+  const [scan, setScan] = useState(null);           // screenshot sheet: null | {hint} (#v4.21.0)
   const [showUpload, setShowUpload] = useState(false);
   const [showLive,   setShowLive]   = useState(false);   // build-from-library sheet
   const [showHiit,   setShowHiit]   = useState(false);   // build-a-HIIT sheet
@@ -5454,6 +5512,31 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
 
   function add(s) { onAddSession(s); setModal(null); }
 
+  /* "Add from a screenshot" (#v4.21.0) — in the day sheet and at the top of
+     each log form; `hint` is that form's kind, used if the screenshot doesn't say */
+  function ScanButton({ hint, big }) {
+    return (
+      <>
+        <button onClick={() => { haptic(8); setScan({ hint }); }}
+          style={{width:"100%",display:"flex",alignItems:"center",gap:11,padding:"13px 14px",
+            background:C.sageFog,border:"1.5px dashed " + C.sageLight,borderRadius:13,
+            cursor:"pointer",fontFamily:FONT.ui,marginBottom:big ? 12 : 14}}>
+          <span aria-hidden="true" style={{fontSize:17}}>{"\uD83D\uDCF7"}</span>
+          <div style={{textAlign:"left"}}>
+            <div style={{fontSize:13,fontWeight:700,color:C.sageDark}}>Add from a screenshot</div>
+            <div style={{fontSize:11,color:C.inkMuted}}>Apple Fitness, Strava or similar — read and filled in for you</div>
+          </div>
+        </button>
+        {!big && (
+          <div style={{textAlign:"center",fontSize:11,color:C.inkMuted,
+            textTransform:"uppercase",letterSpacing:"0.1em",margin:"0 0 12px"}}>
+            or enter manually
+          </div>
+        )}
+      </>
+    );
+  }
+
   /* Anything without a button of its own (#v4.8.4) — skiing, rowing, a racket
      game, a class. Duration is what every activity has, so that is the required
      field and distance is optional: there is no distance in a game of squash.
@@ -5472,6 +5555,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
     const SUGGEST = ["Swim", "Rowing", "Skiing", "Tennis", "Football", "Climbing", "Golf", "Boxing"];
     return (
       <div>
+        <ScanButton hint="workout" />
         <Field label="Activity" value={f.name} onChange={v=>upd("name",v)}
           placeholder="Skiing, rowing, tennis…" />
         <div style={{display:"flex",flexWrap:"wrap",gap:6,margin:"-6px 0 14px"}}>
@@ -5557,27 +5641,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
       : null;
     return (
       <div>
-        {!isCycle && (
-          <>
-            {/* Scan option lives inside the entry flow */}
-            <button onClick={() => setShowStrava(true)}
-              style={{width:"100%",display:"flex",alignItems:"center",gap:11,padding:"13px 14px",
-                background:C.sageFog,border:"1.5px dashed " + C.sageLight,borderRadius:13,
-                cursor:"pointer",fontFamily:FONT.ui,marginBottom:14}}>
-              <span style={{fontSize:17}}>{"📷"}</span>
-              <div style={{textAlign:"left"}}>
-                <div style={{fontSize:13,fontWeight:700,color:C.sageDark}}>
-                  Scan a {isWalk ? "walk" : "run"} screenshot
-                </div>
-                <div style={{fontSize:11,color:C.inkMuted}}>Auto-fill from a photo of your tracker</div>
-              </div>
-            </button>
-            <div style={{textAlign:"center",fontSize:11,color:C.inkMuted,
-              textTransform:"uppercase",letterSpacing:"0.1em",margin:"0 0 12px"}}>
-              or enter manually
-            </div>
-          </>
-        )}
+        <ScanButton hint={logKind} />
         <Field label="Date" type="date" value={f.date} onChange={v=>upd("date",v)} />
         <Field label="Distance" type="number" value={f.distance}
           onChange={v=>upd("distance",v)} placeholder={isMi() ? (isCycle ? "11.5" : "3.2") : (isCycle ? "18.5" : "5.2")} unit={DIST_UNIT} />
@@ -5645,9 +5709,9 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
       <Sheet open={modal==="stats"} onClose={() => setModal(null)} title="Log Daily Stats">
         <LogStatsForm />
       </Sheet>
-      <StravaScanner open={showStrava} onClose={() => setShowStrava(false)}
-        profile={profile} initialWalk={logKind === "walk"}
-        onSave={s => { onAddSession(s); setShowStrava(false); }} />
+      <ScreenshotLogSheet open={!!scan} onClose={() => setScan(null)} day={sel || todayISO()}
+        hint={scan && scan.hint}
+        onSave={s => { onAddSession(s); setScan(null); setModal(null); }} />
       <WorkoutBuilderSheet open={showUpload} onClose={() => setShowUpload(false)} onSaveWorkout={onAddWorkout} />
       <LiveBuilderSheet open={showLive} onClose={() => setShowLive(false)} onSaveWorkout={onAddWorkout} />
       <HiitBuilderSheet open={showHiit} onClose={() => setShowHiit(false)}
@@ -5820,9 +5884,10 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
           )}
         </div>
       </Sheet>
-      <Sheet open={!!sel && modal===null && !showStrava && !showUpload && !showLive && !showHiit && !hiitPreview && !editing && !runDetail}
+      <Sheet open={!!sel && modal===null && !scan && !showUpload && !showLive && !showHiit && !hiitPreview && !editing && !runDetail}
         onClose={() => setSel(null)}
         title={sel ? new Date(sel + "T12:00:00").toLocaleDateString("en-GB", {weekday:"long", day:"numeric", month:"long"}) : ""}>
+        <ScanButton big />
         {/* Add buttons — match the legend: Run, Walk, Strength, Mobility, HIIT */}
         <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:16}}>
           {[
@@ -9311,6 +9376,7 @@ function isHealthImported(s) {
 }
 function sessionKindOf(s) {
   if (!s) return "";
+  if (s.type === "other") return "workout";      // hand-logged sport ~ Health's "Skiing workout" (#v4.21.0)
   if (s.type !== "run") return s.type || "";
   const l = (s.label || "").toLowerCase();
   if (/walk/.test(l)) return "walk";

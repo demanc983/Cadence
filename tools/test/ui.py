@@ -68,6 +68,19 @@ with sync_playwright() as pw:
     got = saved and [(e["name"], e["sets"], e["reps"]) for e in saved[0]["sections"][0]["exercises"]]
     check("screenshot workout saved", got == [("Lat Pulldown", 3, "10"), ("Plank", 3, "30 sec"), ("Bird Dog", 3, "8, 3s hold")], got)
 
+    # Add from a screenshot, by pasted text (the reader itself needs the network; ui.py runs offline)
+    tab("Home"); p.get_by_role("button", name="15", exact=True).first.click(); W()
+    p.get_by_text("Add from a screenshot").first.click(); W()
+    p.get_by_text("Paste the text instead").click(); W()
+    p.locator("textarea").fill("Downhill Skiing\n3.00KM\n15 December 2026, 10:45-11:45\nWorkout Time Active Calories\n1:00:00 364CAL\nTotal Calories Avg Heart Rate\n400CAL 96BPM")
+    p.get_by_role("button", name="Use this text").click(); W()
+    check("screenshot review filled", p.get_by_label("Duration").input_value() == "1:00:00" if p.get_by_label("Duration").count() else "1:00:00" in p.content())
+    p.get_by_role("button", name="Save").last.click(); W(800)
+    got = [s for s in ls("logit_v1_sessions") or [] if s.get("note") == "From a screenshot"]
+    check("screenshot session saved", len(got) == 1 and got[0]["date"] == "2026-12-15" and got[0]["calories"] == 364
+          and got[0]["label"] == "3.00km Downhill Skiing", got)
+    p.mouse.click(196, 40); W(500)          # tap the dimmed backdrop to close the day sheet
+
     # Stats
     tab("Stats"); t = txt()
     check("rings goal row", "Rings this week" in t and "Sessions / wk" not in t)

@@ -44,7 +44,8 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      // "cadence-ocr" is the screenshot text reader, kept by the page itself (#v4.21.0)
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE && k !== "cadence-ocr").map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -56,6 +57,8 @@ self.addEventListener("fetch", (e) => {
   let url;
   try { url = new URL(req.url); } catch (err) { return; }
   const sameOrigin = url.origin === self.location.origin;
+  // The text reader (~5 MB) is cached by the page in "cadence-ocr"; don't keep a second copy
+  if (url.hostname === "cdn.jsdelivr.net" && /tesseract/.test(url.pathname)) return;
   const isShell =
     sameOrigin && (req.mode === "navigate" || url.pathname.endsWith(".html") || url.pathname.endsWith("/"));
 
