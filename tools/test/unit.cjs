@@ -69,5 +69,30 @@ const ex = JSON.parse(store.logit_v1_custom_wk).custom_t.sections[0].exercises;
 eq("names tidied", ex[0].name, "DB Row");
 eq("sec suffix moved", [ex[2].name, ex[2].reps], ["Side Plank", "20 sec"]);
 
-console.log(`${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// Health import: daily resting / active calories (synthetic export)
+(async () => {
+  const rec = (type, src, dev, d, s, e, v, unit = "kcal") =>
+    `<Record type="HKQuantityTypeIdentifier${type}" sourceName="${src}" sourceVersion="11.0" device="&lt;&lt;HKDevice: 0x283a, name:${dev}, manufacturer:Apple Inc., model:${dev}, hardware:x, software:11.0&gt;" unit="${unit}" creationDate="${d} ${e} +0000" startDate="${d} ${s} +0000" endDate="${d} ${e} +0000" value="${v}"/>\n`;
+  let xml = '<?xml version="1.0"?>\n<HealthData locale="en_GB">\n';
+  // 2026-12-01: Watch resting all day (24 x 60 kcal), Watch active 08:00-09:00 300 kcal,
+  // iPhone active 08:30-09:30 200 kcal (half overlaps the Watch -> 100 counts),
+  // Strava active 08:00-09:00 250 kcal (fully covered -> 0)
+  for (let h = 0; h < 24; h++) xml += rec("BasalEnergyBurned", "Chris’s Apple Watch", "Watch", "2026-12-01",
+    String(h).padStart(2, "0") + ":00:00", (h === 23 ? "23:59:00" : String(h + 1).padStart(2, "0") + ":00:00"), 60);
+  xml += rec("ActiveEnergyBurned", "Chris’s Apple Watch", "Watch", "2026-12-01", "08:00:00", "09:00:00", 300);
+  xml += rec("ActiveEnergyBurned", "Chris’s iPhone", "iPhone", "2026-12-01", "08:30:00", "09:30:00", 200);
+  xml += rec("ActiveEnergyBurned", "Strava", "iPhone", "2026-12-01", "08:00:00", "09:00:00", 250);
+  // 2026-12-02: iPhone only, in kJ
+  xml += rec("ActiveEnergyBurned", "Chris’s iPhone", "iPhone", "2026-12-02", "10:00:00", "11:00:00", 418.4, "kJ");
+  xml += "</HealthData>\n";
+  const bytes = new TextEncoder().encode(xml);
+  for (const size of [1 << 20, 997, 333]) {            // one slice, and slices that cut records
+    let at = 0;
+    const src = { next: async () => at >= bytes.length ? null : bytes.slice(at, at += size), progress: () => 1 };
+    const res = await L.parseHealthXMLStreamed(null, null, src);
+    eq("energy basal, slice " + size, res.series.basal, [{ date: "2026-12-01", v: 1440 }]);
+    eq("energy active, slice " + size, res.series.active, [{ date: "2026-12-01", v: 400 }, { date: "2026-12-02", v: 100 }]);
+  }
+  console.log(`${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();

@@ -11,7 +11,7 @@ cp $ROOT/fitness_app.tsx $OUT/app.tsx
 cat >> $OUT/app.tsx <<'X'
 export { normExercise, bestExerciseName, setDistUnit, distText, distIn, distNum, exKind, fmtTarget,
   targetString, kindFields, fixTarget, fixBuiltIns, MIGRATIONS, SCHEMA_VERSION, goalStreak, getGoals,
-  goalsForWeek, parseRepsNum, sessionExercises, buildWkSections, WORKOUTS, APP_VERSION };
+  goalsForWeek, parseRepsNum, sessionExercises, buildWkSections, WORKOUTS, APP_VERSION, parseHealthXMLStreamed };
 X
 echo "import {createRoot} from 'react-dom/client';import App from './app.tsx';createRoot(document.getElementById('root')).render(<App/>);" > $OUT/main.tsx
 $ESB $OUT/main.tsx --bundle --jsx=automatic --define:process.env.NODE_ENV='"development"' --outfile=$OUT/app.js --log-level=error

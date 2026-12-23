@@ -117,6 +117,13 @@ const EXPLAIN = {
     body: "A resting-calorie estimate from your age, sex, height and weight, multiplied "
         + "by an activity factor from your last 28 days. Two estimates stacked on each "
         + "other: useful for spotting a trend, not for counting calories against." },
+  tdeeMeasured: { title: "Daily calories", how: "measured",
+    body: "Your Watch's own resting and active calories from Apple Health, averaged over "
+        + "your most recent 30 days in the data (days the Watch was off for part of the day "
+        + "are left out). Resting is what you burn doing nothing; daily is resting plus "
+        + "active, which is roughly what you need to eat to stay the same weight. Apple "
+        + "works these out from your heart rate and movement, so they are estimates too, "
+        + "but they are yours rather than a formula's." },
   speed: { title: "Average speed", how: "derived",
     body: "Total distance over total moving time for rides in the range. An average "
         + "across whole rides — there is no top speed in the data, and no splits." },
@@ -1079,7 +1086,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.19.0";
+const APP_VERSION = "v4.20.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -7523,11 +7530,37 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
   const weeklyActiveDays = (() => {
     const cutoff = new Date(); cutoff.setDate(cutoff.getDate() - 28);
     const cutISO = localISO(cutoff);
-    const days = new Set(sessions.filter(s => s.date >= cutISO).map(s => s.date));
+    const days = new Set(sessions.filter(s => s.date >= cutISO && s.type !== "stats").map(s => s.date));
     return days.size / 4;
   })();
   const energy = energyInfo({ weightKg: weightVal, heightCm: hCm,
     age: profile && +profile.age, sex: profile && profile.sex, weeklyActiveDays });
+  /* Measured daily calories (#v4.19.1): the Watch's resting + active energy from
+     Health imports, and from the old daily sync (stats sessions, to Nov 2026).
+     The most recent 30 days in the data, if the latest is under 90 days old;
+     part-days (Watch off a while) dropped so they don't drag the average. */
+  const measuredEnergy = (() => {
+    const by = {};
+    sessions.forEach(s => { if (s.type === "stats" && +s.restingKcal > 0)
+      by[s.date] = { b: +s.restingKcal, a: +(s.activeKcal || 0) }; });
+    ((healthSeries && healthSeries.basal) || []).forEach(x => { (by[x.date] || (by[x.date] = { b: 0, a: 0 })).b = +x.v; });
+    ((healthSeries && healthSeries.active) || []).forEach(x => { (by[x.date] || (by[x.date] = { b: 0, a: 0 })).a = +x.v; });
+    const today = todayISO();
+    const daysBetween = (x, y) => Math.round((new Date(y + "T12:00:00") - new Date(x + "T12:00:00")) / 86400000);
+    const dates = Object.keys(by).filter(d => d < today && by[d].b > 0).sort();
+    if (!dates.length) return null;
+    const to = dates[dates.length - 1];
+    if (daysBetween(to, today) > 90) return null;
+    const start = localISO(new Date(new Date(to + "T12:00:00").getTime() - 29 * 86400000));
+    let win = dates.filter(d => d >= start);
+    const bs = win.map(d => by[d].b).sort((x, y) => x - y);
+    const med = bs[Math.floor(bs.length / 2)];
+    win = win.filter(d => by[d].b >= med * 0.6);
+    if (win.length < 7) return null;
+    const avg = f => Math.round(win.reduce((t, d) => t + f(by[d]), 0) / win.length);
+    return { bmr: avg(x => x.b), tdee: avg(x => x.b + x.a), n: win.length, to,
+             stale: daysBetween(to, today) > 14 };
+  })();
 
   // ── Workout breakdown data ──
   // Counts follow the selected range, like everything else on this screen
@@ -8469,20 +8502,20 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
         </Card>
       )}
 
-      {/* BMR + TDEE */}
-      {energy && (
+      {/* BMR + TDEE — measured where the Watch's data allows (#v4.19.1) */}
+      {(energy || measuredEnergy) && (() => { const en = measuredEnergy || energy; return (
         <Card style={{padding:"13px 15px",marginBottom:8}}>
           <div style={{display:"flex",gap:10}}>
             <div style={{flex:1,textAlign:"center",padding:"6px 4px",
               background:C.sageFog,borderRadius:10}}>
-              <div style={{fontSize:20,fontWeight:700,color:C.sageDeep}}>{energy.bmr.toLocaleString()}</div>
+              <div style={{fontSize:20,fontWeight:700,color:C.sageDeep}}>{en.bmr.toLocaleString()}</div>
               <div style={{fontSize:11,color:C.inkSoft,marginTop:1}}>Resting burn</div>
               <div style={{fontSize:11,color:C.inkMuted}}>kcal/day at rest</div>
             </div>
             <div style={{flex:1,textAlign:"center",padding:"6px 4px",
               background:C.sageFog,borderRadius:10}}>
-              <div style={{fontSize:20,fontWeight:700,color:C.sageDeep}}>{energy.tdee.toLocaleString()}</div>
-              <div onClick={() => { haptic(8); setWhy("tdee"); }}
+              <div style={{fontSize:20,fontWeight:700,color:C.sageDeep}}>{en.tdee.toLocaleString()}</div>
+              <div onClick={() => { haptic(8); setWhy(measuredEnergy ? "tdeeMeasured" : "tdee"); }}
                 style={{fontSize:11,color:C.inkSoft,marginTop:1,cursor:"pointer",
                   display:"flex",alignItems:"center",gap:5}}>
                 <span style={{width:5,height:5,borderRadius:3,background:ACT.hiit.col,
@@ -8492,14 +8525,26 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               <div style={{fontSize:11,color:C.inkMuted}}>kcal/day incl. activity</div>
             </div>
           </div>
-          {energy.estimatedSex && (
+          {measuredEnergy ? (
+            <div style={{fontSize:11,color:C.inkMuted,marginTop:9,lineHeight:1.5}}>
+              <strong style={{color:C.sageDark,fontWeight:600}}>Measured</strong> by your Watch {"\u00B7"} average
+              of {measuredEnergy.n} days to {fmtDate(measuredEnergy.to)}.
+              {energy && " The formula would say " + energy.bmr.toLocaleString() + " and "
+                + energy.tdee.toLocaleString() + "."}
+              {measuredEnergy.stale && " Import a new Health export to bring it up to date."}
+            </div>
+          ) : energy.estimatedSex ? (
             <div style={{fontSize:11,color:C.inkMuted,marginTop:9,lineHeight:1.5}}>
               Set your sex in Settings for a more accurate resting-calorie estimate.
             </div>
+          ) : (
+            <div style={{fontSize:11,color:C.inkMuted,marginTop:9,lineHeight:1.5}}>
+              Estimated from your profile. Import a Health export to use your Watch's own figures.
+            </div>
           )}
         </Card>
-      )}
-      {!bmi && !energy && (
+      ); })()}
+      {!bmi && !energy && !measuredEnergy && (
         <Card style={{padding:"14px 16px",marginBottom:8}}>
           <div style={{fontSize:12,color:C.inkMuted,lineHeight:1.5}}>
             Add your height{!weightVal ? " and weight" : ""} in Settings to see BMI and
@@ -9355,7 +9400,7 @@ const unpackSeries = list => (list || [])
   .map(p => ({ date: p[0], v: p[1] }));
 // What this build's importer can read. Compared against the archive's own
 // list, so adding a record type is enough — there is no version to bump.
-const healthRecordKeys = () => HEALTH_RECORDS.map(r => r.key).sort();
+const healthRecordKeys = () => [...HEALTH_RECORDS, ...HEALTH_ENERGY].map(r => r.key).sort();
 // Record types this build understands that the last import did not.
 function archiveGaps(archive) {
   const had = new Set((archive && archive.keys) || []);
@@ -9735,13 +9780,65 @@ const HEALTH_RECORDS = [
   { key: "restingHR", id: "HKQuantityTypeIdentifierRestingHeartRate", tag: "RestingHeartRate", min: 25, max: 120 },
   { key: "weight",    id: "HKQuantityTypeIdentifierBodyMass",         tag: "BodyMass",         min: 25, max: 300 },
 ];
+/* Daily energy (#v4.19.1): resting (basal) and active calories, which arrive as
+   thousands of short readings a day. They are SUMMED per day, so two rules
+   matter that don't for VO2 max:
+   - a reading must be counted once, even where the stream window overlaps;
+   - the Watch and the iPhone (and apps like Strava) can all cover the same
+     minutes. The Health app shows one source per moment; the raw export holds
+     them all. So Watch readings count in full, and any other source counts only
+     for the share of its minutes the Watch didn't cover that day. */
+const HEALTH_ENERGY = [
+  { key: "basal",  id: "HKQuantityTypeIdentifierBasalEnergyBurned",  tag: "BasalEnergyBurned"  },
+  { key: "active", id: "HKQuantityTypeIdentifierActiveEnergyBurned", tag: "ActiveEnergyBurned" },
+];
+const newEnergyAcc = () => ({ watch: {}, cover: {}, other: {} });
+const ENERGY_TIME = /(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2})/;
+function addEnergyRecord(a, acc) {
+  const v = /\bvalue="([0-9.]+)"/.exec(a), sd = /startDate="([^"]+)"/.exec(a), ed = /endDate="([^"]+)"/.exec(a);
+  if (!v || !sd) return;
+  const st = ENERGY_TIME.exec(sd[1]); if (!st) return;
+  let kcal = parseFloat(v[1]);
+  if (!(kcal >= 0) || kcal > 5000) return;
+  const u = /\bunit="([^"]+)"/.exec(a);
+  if (u && /kJ/i.test(u[1])) kcal /= 4.184;
+  const day = st[1], s0 = +st[2] * 60 + +st[3];
+  const en = ed ? ENERGY_TIME.exec(ed[1]) : null;
+  let e0 = en ? (en[1] === day ? +en[2] * 60 + +en[3] : 1440) : s0 + 1;
+  if (e0 <= s0) e0 = s0 + 1;
+  if (e0 > 1440) e0 = 1440;
+  if (/sourceName="[^"]*Watch/.test(a)) {
+    acc.watch[day] = (acc.watch[day] || 0) + kcal;
+    const c = acc.cover[day] || (acc.cover[day] = new Uint8Array(1440));
+    for (let i = s0; i < e0; i++) c[i] = 1;
+  } else {
+    (acc.other[day] || (acc.other[day] = [])).push([s0, e0, kcal]);
+  }
+}
+function energySeries(acc) {
+  const days = new Set([...Object.keys(acc.watch), ...Object.keys(acc.other)]);
+  return [...days].sort().map(d => {
+    let t = acc.watch[d] || 0;
+    const c = acc.cover[d];
+    (acc.other[d] || []).forEach(([s0, e0, k]) => {
+      let free = e0 - s0;
+      if (c) { free = 0; for (let i = s0; i < e0; i++) if (!c[i]) free++; }
+      t += k * free / (e0 - s0);
+    });
+    return { date: d, v: Math.round(t) };
+  }).filter(x => x.v > 0);
+}
+
 /* Pull <Record> values of one type out of a decoded chunk, keeping the latest
-   reading per day (a Watch writes VO2 max several times a day). */
-function collectRecords(text, spec, into) {
+   reading per day (a Watch writes VO2 max several times a day). Records ending
+   at or before `from` were already read with the previous window. */
+function collectRecords(text, spec, into, from) {
   const re = /<Record\b([^>]*)\/?>/g;
   let m;
   while ((m = re.exec(text)) !== null) {
+    if (from && re.lastIndex <= from) continue;
     const a = m[1];
+    if (spec.energy) { if (a.indexOf(spec.id) >= 0) addEnergyRecord(a, into); continue; }
     if (a.indexOf(spec.id) < 0) continue;
     const d = /startDate="(\d{4}-\d{2}-\d{2})/.exec(a);
     const v = /value="([0-9.]+)"/.exec(a);
@@ -9788,12 +9885,14 @@ function parseHealthXMLStreamed(file, onProgress, chunkSource) {
     const sessions = [];
     const series = {};
     HEALTH_RECORDS.forEach(r => { series[r.key] = {}; });
+    HEALTH_ENERGY.forEach(r => { series[r.key] = newEnergyAcc(); });
     const seriesOut = () => {
       const out = {};
       HEALTH_RECORDS.forEach(r => {
         out[r.key] = Object.keys(series[r.key]).sort()
           .map(d => ({ date: d, v: Math.round(series[r.key][d] * 10) / 10 }));
       });
+      HEALTH_ENERGY.forEach(r => { out[r.key] = energySeries(series[r.key]); });
       return out;
     };
 
@@ -9819,12 +9918,18 @@ function parseHealthXMLStreamed(file, onProgress, chunkSource) {
       }
       // Measured records: the indexOf guard keeps the regex off the ~99% of
       // chunks that hold none. recTail carries a record across the boundary.
-      const win = recTail + text;
+      const win = recTail + text, from = recTail.length;
       for (let i = 0; i < HEALTH_RECORDS.length; i++) {
         const r = HEALTH_RECORDS[i];
-        if (win.indexOf(r.tag) >= 0) collectRecords(win, r, series[r.key]);
+        if (win.indexOf(r.tag) >= 0) collectRecords(win, r, series[r.key], from);
       }
-      recTail = text.length > 400 ? text.slice(text.length - 400) : text;
+      for (let i = 0; i < HEALTH_ENERGY.length; i++) {
+        const r = HEALTH_ENERGY[i];
+        if (win.indexOf(r.tag) >= 0) collectRecords(win, { ...r, energy: true }, series[r.key], from);
+      }
+      // Longer than any one <Record> (a full one runs ~450 characters), so a
+      // record cut by the slice boundary is whole in the next window.
+      recTail = win.length > 2000 ? win.slice(win.length - 2000) : win;
 
       carry = harvestWorkouts(carry + text, sessions);
       if (onProgress) onProgress(src.progress());
@@ -10881,7 +10986,8 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
         // Don't nag someone who has never imported anything — there is no
         // export of theirs for the app to be missing readings from.
         if (!seeded && !(liveSessions || []).some(isHealthImported)) return null;
-        const names = { vo2: "VO2 max", restingHR: "resting heart rate", weight: "weigh-ins" };
+        const names = { vo2: "VO2 max", restingHR: "resting heart rate", weight: "weigh-ins",
+          basal: "resting calories", active: "active calories" };
         const list = gaps.map(k => names[k] || k);
         const phrase = list.length > 1
           ? list.slice(0, -1).join(", ") + " and " + list[list.length - 1]
@@ -10993,7 +11099,8 @@ function SettingsScreen({ profile, setProfile, themeMode, setThemeMode, scheme, 
              exactly like one that worked. Now it says what came in, what was
              already there, and what the file didn't carry. */
           const r = importState.receipt || {};
-          const names = { vo2:"VO2 max", restingHR:"Resting heart rate", weight:"Weigh-ins" };
+          const names = { vo2:"VO2 max", restingHR:"Resting heart rate", weight:"Weigh-ins",
+            basal:"Resting energy (days)", active:"Active energy (days)" };
           const got = Object.keys(r.readings || {});
           const missing = healthRecordKeys().filter(k => !(r.readings || {})[k]);
           const kinds = Object.entries(r.kinds || {}).sort((a,b) => b[1] - a[1]);
@@ -11504,14 +11611,18 @@ export default function App() {
   useEffect(() => {
     const A = healthArchive;
     if (!A || !A.s) return;
-    const arcVo2 = unpackSeries(A.s.vo2), arcRhr = unpackSeries(A.s.restingHR);
-    if (arcVo2.length || arcRhr.length) {
+    const SERIES_KEYS = ["vo2", "restingHR", "basal", "active"];
+    const arc = {};
+    SERIES_KEYS.forEach(k => { arc[k] = unpackSeries(A.s[k]); });
+    if (SERIES_KEYS.some(k => arc[k].length)) {
       setHealthSeries(p => {
-        const vo2 = mergeSeries(p && p.vo2, arcVo2);
-        const restingHR = mergeSeries(p && p.restingHR, arcRhr);
-        const same = p && (p.vo2 || []).length === vo2.length
-                       && (p.restingHR || []).length === restingHR.length;
-        return same ? p : { vo2, restingHR };
+        const out = { ...(p || {}) };
+        let same = !!p;
+        SERIES_KEYS.forEach(k => {
+          out[k] = mergeSeries(p && p[k], arc[k]);
+          if (!p || (p[k] || []).length !== out[k].length) same = false;
+        });
+        return same ? p : out;
       });
     }
     const arcW = unpackSeries(A.s.weight);
@@ -11752,10 +11863,13 @@ export default function App() {
     // the Watch actually recorded, plus real weigh-ins. These beat anything the
     // app could estimate, so they replace the estimate wherever they exist.
     if (series) {
-      if ((series.vo2 && series.vo2.length) || (series.restingHR && series.restingHR.length)) {
+      if (["vo2", "restingHR", "basal", "active"].some(k => series[k] && series[k].length)) {
         setHealthSeries(p => ({
+          ...(p || {}),
           vo2:       mergeSeries(p && p.vo2, series.vo2),
           restingHR: mergeSeries(p && p.restingHR, series.restingHR),
+          basal:     mergeSeries(p && p.basal, series.basal),     // daily resting kcal (#v4.19.1)
+          active:    mergeSeries(p && p.active, series.active),   // daily active kcal
         }));
       }
       /* Keep every reading this import could see, merged with whatever earlier

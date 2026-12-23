@@ -29,7 +29,7 @@ Read this before changing anything. The owner (Christopher) edits and tests
   GitHub Pages deploys `main` on push.
 
 ## How to ship a change
-1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.19.0**).
+1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.20.0**).
 2. Type-check it (e.g. `tsc --noEmit --jsx react-jsx --allowJs` with React types;
    errors like TS2304 "cannot find name" or syntax errors TS1xxx must be zero).
 3. Check no React hook (`useState`/`useEffect`/`useRef`/`usePersist`) runs after
@@ -136,6 +136,17 @@ Read this before changing anything. The owner (Christopher) edits and tests
 - **One workout builder** (v4.15.0): "Build from exercise library" opens
   `WorkoutEditorSheet` on a blank workout (`_new`), with folder picker and
   share-code paste. Supersets are sections. The old LiveBuilder code is gone.
+- **Daily calories (Stats → Body):** the Health import reads
+  `BasalEnergyBurned` / `ActiveEnergyBurned` (`HEALTH_ENERGY`, `addEnergyRecord`,
+  `energySeries`) into daily totals, stored as `healthSeries.basal/active` and
+  in the archive. Watch readings count in full; other sources (iPhone, Strava)
+  only for minutes the Watch didn't cover that day. Summed values must be read
+  once: `collectRecords(..., from)` skips records already read in the previous
+  window, and the carried tail is 2,000 chars. The card uses the most recent 30
+  days of data (plus old `type:"stats"` sessions from the retired sync, to
+  1 Nov 2026) if the latest is under 90 days old, dropping part-days (<60% of
+  the median resting value); otherwise the Mifflin–St Jeor formula. Activity
+  days for the formula no longer count `stats` sessions.
 - **Duplicates:** no Settings button since v4.19.0. `cleanSessions()` (exact
   copies + hand-logged sessions Health already holds) runs on every Health
   import over the whole list, and in the schema migrations.
