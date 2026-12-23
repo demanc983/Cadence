@@ -69,6 +69,42 @@ const ex = JSON.parse(store.logit_v1_custom_wk).custom_t.sections[0].exercises;
 eq("names tidied", ex[0].name, "DB Row");
 eq("sec suffix moved", [ex[2].name, ex[2].reps], ["Side Plank", "20 sec"]);
 
+// Weekly targets: a change this week keeps earlier weeks' targets; migration 11 restores them
+{
+  const usual = { strength: 3, runs: 2, walks: 3, mobility: 0, other: 0 }, ski = { strength: 0, runs: 0, walks: 0, mobility: 0, other: 5 };
+  for (const k in store) delete store[k];
+  const wk = L.weekStartISO(L.todayISO());
+  store.logit_v1_goal_hist = JSON.stringify({ [wk]: usual });
+  L.recordGoals(ski);
+  const h = L.readGoalHist();
+  eq("target change keeps a baseline", [h["0000-00-00"], h[wk]], [usual, ski]);
+  eq("earlier weeks use the baseline", L.goalsForWeek(h, "2026-01-05", ski), usual);
+  L.recordGoals(usual);
+  eq("second change leaves the baseline", L.readGoalHist()["0000-00-00"], usual);
+  // A history whose only record is the overwritten week of 21 Dec 2026
+  store.logit_v1_goal_hist = JSON.stringify({ "2026-12-21": ski });
+  L.MIGRATIONS[11](localStorage);
+  const m = JSON.parse(store.logit_v1_goal_hist);
+  eq("migration 11 restores", [m["0000-00-00"], m["2026-12-21"]], [usual, ski]);
+  store.logit_v1_goal_hist = JSON.stringify({ "2026-12-14": usual, "2026-12-21": ski });
+  L.MIGRATIONS[11](localStorage);
+  eq("migration 11 leaves other histories", JSON.parse(store.logit_v1_goal_hist)["0000-00-00"], undefined);
+  // Streak: three hit weeks under the usual targets, then a skiing week judged on Other
+  const S = []; let id = 1;
+  const add = (d, type, label) => S.push({ id: id++, date: d, type, label, duration: "30:00" });
+  ["2026-11-30", "2026-12-07", "2026-12-14"].forEach(mon => {
+    const d0 = new Date(mon + "T12:00:00");
+    const day = n => { const x = new Date(d0); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
+    [0, 1, 2].forEach(n => add(day(n), "workout", "Upper Body"));
+    [3, 4].forEach(n => add(day(n), "run", "5.00km run"));
+    [4, 5, 6].forEach(n => add(day(n), "run", "3.00km walk"));
+  });
+  ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"].forEach(d => add(d, "other", "3.00km Skiing"));
+  const hist = { "0000-00-00": usual, "2026-12-21": ski };
+  const weeks = L.goalStreak(S, ski, hist).weeks.filter(w => w.k >= "2026-11-30" && w.k <= "2026-12-21");
+  eq("weeks judged by their own targets", weeks.map(w => w.hit), [true, true, true, true]);
+}
+
 // Workout screenshots: OCR'd / pasted text -> session (made-up figures)
 {
   const fit = "9:41 ..ll ? 80\nOutdoor Run\n5.21KmM\n14 March 2026, 07:02-07:31 Q\nWorkout Details >\n" +

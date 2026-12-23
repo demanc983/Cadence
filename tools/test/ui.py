@@ -83,8 +83,10 @@ with sync_playwright() as pw:
 
     # Stats
     tab("Stats"); t = txt()
-    check("rings goal row", "Rings this week" in t and "Sessions / wk" not in t)
-    check("streak card", "Weekly goals streak" in t)
+    check("weekly goals card", "This week's goals" in t and "Running goals" not in t and "Sessions / wk" not in t)
+    check("streak card", "Weekly goals streak" in t and "Invalid Date" not in t)
+    p.get_by_role("button", name="Running", exact=True).click(); W()
+    check("running goals moved", "Running goals" in txt() and "This week's goals" not in txt())
     p.get_by_role("button", name="Training", exact=True).click(); W()
     for g in ("Shoulders", "Back"):
         q = p.locator("button", has_text=re.compile("^" + g + r"\s*\d+ exercise"))

@@ -1086,7 +1086,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.21.0";
+const APP_VERSION = "v4.22.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -1121,10 +1121,24 @@ function useDevice() {
   return d;
 }
 
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 const SCHEMA_KEY = "logit_v1_schema";
 // MIGRATIONS[n] upgrades localStorage from shape (n-1) -> n. Add as needed.
 const MIGRATIONS = {
+  /* 11 — put back the weekly targets of weeks before 21 Dec 2026 (#v4.22.0).
+     Up to v4.21.0, changing the targets in the first recorded week rewrote
+     that only record, so every earlier week was judged by the new targets
+     (5 Other for a skiing week) and the streak dropped to zero. The targets in
+     use before then were 3 strength, 2 runs, 3 walks (the 21 Dec backup).
+     Only touches a history whose first record is that week. */
+  11: (ls) => {
+    let h; try { h = JSON.parse(ls.getItem("logit_v1_goal_hist") || "null"); } catch (e) { h = null; }
+    if (!h) return;
+    const ks = Object.keys(h).sort();
+    if (!ks.length || ks[0] !== "2026-12-21") return;
+    h["0000-00-00"] = { strength: 3, runs: 2, walks: 3, mobility: 0, other: 0 };
+    ls.setItem("logit_v1_goal_hist", JSON.stringify(h));
+  },
   /* 10 — drop the "last Health sync" record (#v4.16.0): written on every
      import since the shortcut sync was removed in v4.4.0, and never read. */
   10: (ls) => { ls.removeItem(HEALTH_SYNC_KEY); },
@@ -5351,7 +5365,13 @@ function readGoalHist() {
 }
 function recordGoals(goals) {
   const h = readGoalHist(), k = weekStartISO(todayISO());
-  if (JSON.stringify(h[k]) !== JSON.stringify(goals)) { h[k] = goals; storeJSON(GOAL_HIST_KEY, h); }
+  if (JSON.stringify(h[k]) !== JSON.stringify(goals)) {
+    /* Changing this week's targets must not rewrite the weeks before it
+       (#v4.22.0). If nothing older is on record, what this week held until
+       now becomes the baseline for every earlier week ("0000-00-00" sorts first). */
+    if (h[k] && !Object.keys(h).some(x => x < k)) h["0000-00-00"] = h[k];
+    h[k] = goals; storeJSON(GOAL_HIST_KEY, h);
+  }
 }
 function goalsForWeek(hist, wk, fallback) {
   const ks = Object.keys(hist || {}).sort();
@@ -8304,95 +8324,59 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
               {st.hitCount} of the last {st.total} weeks hit.
             </div>
             <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.45,marginTop:4}}>
-              Each week is judged against the targets you had that week. Weeks before{" "}
-              {fmtDate(Object.keys(readGoalHist()).sort()[0] || todayISO())} use the earliest saved ones.
+              Each week is judged against the targets you had that week.
+              {(() => {
+                // "0000-00-00" is the baseline for weeks before the first record (#v4.22.0)
+                const h = readGoalHist(), real = Object.keys(h).filter(k => k > "0000-00-00").sort();
+                return h["0000-00-00"] || !real.length ? null
+                  : " Weeks before " + fmtDate(real[0]) + " use the earliest saved ones.";
+              })()}
             </div>
           </Card>
         );
       })()}
 
-      {/* ════ GOALS (#v45) — the numbers you're actually training for ════ */}
-      <Card style={{padding:"15px 17px",marginBottom:8}}>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
-          <span style={{fontFamily:FONT.display,fontSize:17,color:C.ink}}>Goals</span>
-          <button onClick={() => setEditGoals(v => !v)}
-            style={{background:"none",border:"none",cursor:"pointer",color:C.sage,
-              fontSize:11,fontWeight:700,fontFamily:FONT.ui}}>
-            {editGoals ? "Done" : "Edit"}
-          </button>
-        </div>
-        {editGoals ? (
-          <div>
-            {[["fiveK","5K target (min)",10,60],["tenK","10K target (min)",20,120],
-              ["vo2","VO2 max target",30,80]].map(([k,lbl,mn,mx]) => (
-              <div key={k} style={{display:"flex",alignItems:"center",justifyContent:"space-between",
-                padding:"8px 0",borderBottom:"1px solid " + C.lineSoft}}>
-                <span style={{fontSize:13,color:C.inkMid}}>{lbl}</span>
-                <div style={{display:"flex",alignItems:"center",gap:10}}>
-                  <button onClick={() => setTarget(k, Math.max(mn, targets[k] - (k === "fiveK" || k === "tenK" ? 0.5 : 1)))}
-                    style={{width:30,height:30,borderRadius:9,border:"1px solid " + C.line,
-                      background:C.surfaceAlt,cursor:"pointer",fontSize:17,color:C.inkMid}}>{"\u2212"}</button>
-                  <span style={{fontFamily:FONT.display,fontSize:17,minWidth:46,textAlign:"center"}}>
-                    {k === "fiveK" || k === "tenK" ? fmtClock(targets[k]) : targets[k]}
-                  </span>
-                  <button onClick={() => setTarget(k, Math.min(mx, targets[k] + (k === "fiveK" || k === "tenK" ? 0.5 : 1)))}
-                    style={{width:30,height:30,borderRadius:9,border:"1px solid " + C.line,
-                      background:C.surfaceAlt,cursor:"pointer",fontSize:17,color:C.inkMid}}>+</button>
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div style={{display:"flex",flexDirection:"column",gap:11}}>
-            {(() => {
-              // By id, not position — PB_BUCKETS gained a 1K entry in v4.6.4.
-              const byId = id => (pbs.find(b => b.id === id) || {}).allTime || null;
-              const pb5 = byId("5k"), pb10 = byId("10k");
-              const rows = [
-                { l: "5K",  now: pb5 ? pb5.mins : null,  goal: targets.fiveK, fmt: fmtClock, lower: true },
-                { l: "10K", now: pb10 ? pb10.mins : null, goal: targets.tenK, fmt: fmtClock, lower: true },
-                { l: "VO2 max", now: vo2Measured ? vo2Measured.v : null, goal: targets.vo2,
-                  fmt: v => (v == null ? "-" : v.toFixed(1)), lower: false },
-              ];
-              // The weekly target lives in Settings → Weekly goals (#v4.16.0)
-              const wg = getGoals(profile), on = GOAL_KEYS.filter(k => wg[k] > 0);
-              if (on.length) {
-                const wc = goalCounts(sessions.filter(s => s.date >= weekStartISO(todayISO())));
-                rows.push({ l: "Rings this week", now: on.filter(k => wc[k] >= wg[k]).length, goal: on.length,
-                  fmt: v => (v == null ? "-" : String(v)), lower: false });
-              }
-              return rows.map(r => {
-                const has = r.now != null;
-                const pct = !has ? 0 : Math.max(0.04, Math.min(1,
-                  r.lower ? r.goal / r.now : r.now / r.goal));
-                const hit = has && (r.lower ? r.now <= r.goal : r.now >= r.goal);
+      {/* ════ WEEKLY GOALS (#v4.22.0) — this week against the targets in Settings ════ */}
+      {(() => {
+        const wg = getGoals(profile), on = GOAL_KEYS.filter(k => wg[k] > 0);
+        if (!on.length) return null;
+        const wc = goalCounts(sessions.filter(s => s.date >= weekStartISO(todayISO())));
+        const META = { strength: ["Strength", ACT.strength.col], runs: ["Runs", ACT.run.col],
+          walks: ["Walks", ACT.walk.col], mobility: ["Mobility", ACT.core.col], other: ["Other", ACT.other.col] };
+        const closed = on.filter(k => wc[k] >= wg[k]).length;
+        return (
+          <Card style={{padding:"15px 17px",marginBottom:8}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:12}}>
+              <span style={{fontFamily:FONT.display,fontSize:17,color:C.ink}}>This week's goals</span>
+              <span style={{fontSize:11,color:closed === on.length ? C.sageDark : C.inkMuted,fontWeight:600}}>
+                {closed} of {on.length} done
+              </span>
+            </div>
+            <div style={{display:"flex",flexDirection:"column",gap:11}}>
+              {on.map(k => {
+                const [l, col] = META[k], now = wc[k] || 0, goal = wg[k], hit = now >= goal;
                 return (
-                  <div key={r.l}>
-                    <div style={{display:"flex",justifyContent:"space-between",
-                      alignItems:"baseline",marginBottom:4}}>
-                      <span style={{fontSize:12,color:C.inkMid}}>{r.l}</span>
-                      <span style={{fontSize:12,color:C.inkMuted}}>
-                        <strong style={{color:hit ? C.sageDark : C.ink,fontSize:13}}>{r.fmt(r.now)}</strong>
-                        {" / "}{r.fmt(r.goal)}
+                  <div key={k}>
+                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:5}}>
+                      <span style={{fontSize:13,color:C.inkMid}}>{l}</span>
+                      <span style={{fontSize:12,color:hit ? C.sageDark : C.inkSoft,fontWeight:hit ? 700 : 500}}>
+                        {now}{" / "}{goal}{hit ? " \u2713" : ""}
                       </span>
                     </div>
                     <div style={{background:C.surfaceAlt,borderRadius:100,height:5,overflow:"hidden"}}>
-                      <div style={{height:"100%",borderRadius:100,width:(pct*100)+"%",
-                        background:hit ? C.sageDark : C.sage,transition:"width 0.4s"}} />
+                      <div style={{height:"100%",borderRadius:100,width:Math.max(4, Math.min(100, now / goal * 100)) + "%",
+                        background:col,opacity:hit ? 1 : 0.7,transition:"width 0.4s"}} />
                     </div>
                   </div>
                 );
-              });
-            })()}
-          </div>
-        )}
-        {!editGoals && (
-          <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:11}}>
-            5K and 10K are your best ever at the full distance. VO2 max is your watch's latest reading.
-            Rings are your weekly goals from Settings.
-          </div>
-        )}
-      </Card>
+              })}
+            </div>
+            <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:11}}>
+              Monday to Sunday. Change the targets in Settings {"\u2192"} Weekly goals; earlier weeks keep the targets they had.
+            </div>
+          </Card>
+        );
+      })()}
 
       {/* ════ THIS RANGE AT A GLANCE ════ */}
       <Card style={{padding:"15px 17px",marginBottom:8}}>
@@ -8982,6 +8966,81 @@ function StatsScreen({ sessions, bodyWeights, setBodyWeights, profile, setProfil
       </>)}
 
       {statTab === "running" && (<>
+      {/* ════ RUNNING GOALS (#v45; moved here from Overview in v4.22.0) ════ */}
+      <Card style={{padding:"15px 17px",marginBottom:8}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+          <span style={{fontFamily:FONT.display,fontSize:17,color:C.ink}}>Running goals</span>
+          <button onClick={() => setEditGoals(v => !v)}
+            style={{background:"none",border:"none",cursor:"pointer",color:C.sage,
+              fontSize:11,fontWeight:700,fontFamily:FONT.ui}}>
+            {editGoals ? "Done" : "Edit"}
+          </button>
+        </div>
+        {editGoals ? (
+          <div>
+            {[["fiveK","5K target (min)",10,60],["tenK","10K target (min)",20,120],
+              ["vo2","VO2 max target",30,80]].map(([k,lbl,mn,mx]) => (
+              <div key={k} style={{display:"flex",alignItems:"center",justifyContent:"space-between",
+                padding:"8px 0",borderBottom:"1px solid " + C.lineSoft}}>
+                <span style={{fontSize:13,color:C.inkMid}}>{lbl}</span>
+                <div style={{display:"flex",alignItems:"center",gap:10}}>
+                  <button onClick={() => setTarget(k, Math.max(mn, targets[k] - (k === "fiveK" || k === "tenK" ? 0.5 : 1)))}
+                    style={{width:30,height:30,borderRadius:9,border:"1px solid " + C.line,
+                      background:C.surfaceAlt,cursor:"pointer",fontSize:17,color:C.inkMid}}>{"\u2212"}</button>
+                  <span style={{fontFamily:FONT.display,fontSize:17,minWidth:46,textAlign:"center"}}>
+                    {k === "fiveK" || k === "tenK" ? fmtClock(targets[k]) : targets[k]}
+                  </span>
+                  <button onClick={() => setTarget(k, Math.min(mx, targets[k] + (k === "fiveK" || k === "tenK" ? 0.5 : 1)))}
+                    style={{width:30,height:30,borderRadius:9,border:"1px solid " + C.line,
+                      background:C.surfaceAlt,cursor:"pointer",fontSize:17,color:C.inkMid}}>+</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div style={{display:"flex",flexDirection:"column",gap:11}}>
+            {(() => {
+              // By id, not position — PB_BUCKETS gained a 1K entry in v4.6.4.
+              const byId = id => (pbs.find(b => b.id === id) || {}).allTime || null;
+              const pb5 = byId("5k"), pb10 = byId("10k");
+              const rows = [
+                { l: "5K",  now: pb5 ? pb5.mins : null,  goal: targets.fiveK, fmt: fmtClock, lower: true },
+                { l: "10K", now: pb10 ? pb10.mins : null, goal: targets.tenK, fmt: fmtClock, lower: true },
+                { l: "VO2 max", now: vo2Measured ? vo2Measured.v : null, goal: targets.vo2,
+                  fmt: v => (v == null ? "-" : v.toFixed(1)), lower: false },
+              ];
+              return rows.map(r => {
+                const has = r.now != null;
+                const pct = !has ? 0 : Math.max(0.04, Math.min(1,
+                  r.lower ? r.goal / r.now : r.now / r.goal));
+                const hit = has && (r.lower ? r.now <= r.goal : r.now >= r.goal);
+                return (
+                  <div key={r.l}>
+                    <div style={{display:"flex",justifyContent:"space-between",
+                      alignItems:"baseline",marginBottom:4}}>
+                      <span style={{fontSize:12,color:C.inkMid}}>{r.l}</span>
+                      <span style={{fontSize:12,color:C.inkMuted}}>
+                        <strong style={{color:hit ? C.sageDark : C.ink,fontSize:13}}>{r.fmt(r.now)}</strong>
+                        {" / "}{r.fmt(r.goal)}
+                      </span>
+                    </div>
+                    <div style={{background:C.surfaceAlt,borderRadius:100,height:5,overflow:"hidden"}}>
+                      <div style={{height:"100%",borderRadius:100,width:(pct*100)+"%",
+                        background:hit ? C.sageDark : C.sage,transition:"width 0.4s"}} />
+                    </div>
+                  </div>
+                );
+              });
+            })()}
+          </div>
+        )}
+        {!editGoals && (
+          <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:11}}>
+            5K and 10K are your best ever at the full distance. VO2 max is your watch's latest reading.
+          </div>
+        )}
+      </Card>
+
 
       {/* ════ PERSONAL BESTS BY DISTANCE (#v45) ════ */}
       <SecHead icon="trophy" label="Bests by distance" first />
