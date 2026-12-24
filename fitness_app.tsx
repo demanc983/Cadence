@@ -1086,7 +1086,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.22.0";
+const APP_VERSION = "v4.23.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -3612,88 +3612,134 @@ function ocrRelease() {
   const p = ocrWorkerP; ocrWorkerP = null;
   if (p) p.then(w => w.terminate()).catch(() => {});
 }
-/* The sheet: pick a screenshot → it's read → check the figures → save.
-   `hint` is the kind the person started from (run, walk, cycle…), used only
-   when the screenshot doesn't say. */
-function ScreenshotLogSheet({ open, onClose, day, hint, onSave }) {
+/* The sheet: pick one or more screenshots → each is read in turn → check the
+   list → save them all (#v4.23.0: several at once, for the same or different
+   days). Each screenshot keeps its own date; one without a date takes the
+   day that was tapped. `hint` is the kind the person started from (run,
+   walk, cycle…), used only when a screenshot doesn't say. `existing` is the
+   session list, to flag a workout that's already logged. */
+let shotSeq = 0;
+function shotForm(p, day, hint) {
+  const swim = /swim/i.test(p.title || "") || hint === "swim";
+  const d = p.durSecs;
+  return {
+    title: p.title || "", date: p.date || day || todayISO(), start: p.start || null,
+    dur: d ? (d >= 3600 ? Math.floor(d / 3600) + ":" + pad2(Math.floor(d % 3600 / 60)) : String(Math.floor(d / 60))) + ":" + pad2(d % 60) : "",
+    dist: p.km != null ? String(+(swim ? p.km : distOut(p.km)).toFixed(2)) : "",
+    kcal: p.kcal != null ? String(p.kcal) : p.kcalTotal != null ? String(p.kcalTotal) : "",
+    hr: p.hr != null ? String(p.hr) : "", swim, noDate: !p.date, otherDay: !!p.date && p.date !== day,
+  };
+}
+function shotParsed(f) {
+  return { title: f.title.trim(), date: f.date, start: f.start,
+    durSecs: f.dur ? durToSeconds(f.dur) : null,
+    km: +f.dist ? (f.swim ? +f.dist : distIn(+f.dist)) : null,
+    kcal: f.kcal !== "" ? +f.kcal : null, hr: f.hr !== "" ? +f.hr : null };
+}
+const shotReady = f => !!(f && f.date && ((f.dur && durToSeconds(f.dur)) || +f.dist));
+// Same workout? Same day and kind, time within 2% and distance within 1.5% (where both have them)
+function sameWorkout(a, b) {
+  if (!a || !b || a.date !== b.date || sessionKindOf(a) !== sessionKindOf(b)) return false;
+  const ta = durToSeconds(a.duration), tb = durToSeconds(b.duration);
+  const timeOk = ta && tb ? Math.abs(ta - tb) <= 0.02 * Math.max(ta, tb) : null;
+  const distOk = a.distance && b.distance ? Math.abs(a.distance - b.distance) <= 0.015 * Math.max(a.distance, b.distance) : null;
+  if (timeOk == null && distOk == null) return false;
+  return timeOk !== false && distOk !== false;      // every figure both have must agree
+}
+function ScreenshotLogSheet({ open, onClose, day, hint, onSave, existing }) {
   const [phase, setPhase]   = useState("pick");       // pick | reading | review | paste
-  const [preview, setPrev]  = useState(null);
-  const [status, setStatus] = useState({ msg: "", p: 0 });
+  const [items, setItems]   = useState([]);         // {id, preview, f, err, include, open}
+  const [status, setStatus] = useState({ msg: "", p: 0, n: 0, of: 0 });
   const [cached, setCached] = useState(true);
   const [err, setErr]       = useState(null);
   const [paste, setPaste]   = useState("");
-  const [f, setF]           = useState(null);
-  const [fromShot, setFromShot] = useState(false);
   const fileRef = useRef(null);
   const statusRef = useRef(null);
-  statusRef.current = (msg, p) => setStatus({ msg, p: p || 0 });
+  const busy = useRef(false);
+  statusRef.current = (msg, p) => setStatus(s => ({ ...s, msg, p: p || 0 }));
 
   useEffect(() => {
-    if (open) { setPhase("pick"); setPrev(null); setErr(null); setPaste(""); setF(null);
-      ocrIsCached().then(setCached); }
+    if (open) { setPhase("pick"); setItems([]); setErr(null); setPaste(""); ocrIsCached().then(setCached); }
     else ocrRelease();
   }, [open]);
 
-  function apply(p) {
-    if (p.durSecs == null && p.kcal == null && p.km == null) {
-      setErr("Couldn't find workout figures in that. Try another screenshot, or paste the text below.");
-      setPhase("paste"); return;
-    }
-    const swim = /swim/i.test(p.title || "") || hint === "swim";
-    setFromShot(!!p.date && p.date !== day);
-    setF({
-      title: p.title || "", date: p.date || day || todayISO(), start: p.start || null,
-      dur: p.durSecs ? (p.durSecs >= 3600 ? Math.floor(p.durSecs / 3600) + ":" : "")
-        + (p.durSecs >= 3600 ? pad2(Math.floor(p.durSecs % 3600 / 60)) : Math.floor(p.durSecs / 60))
-        + ":" + pad2(p.durSecs % 60) : "",
-      dist: p.km != null ? String(+(swim ? p.km : distOut(p.km)).toFixed(2)) : "",
-      kcal: p.kcal != null ? String(p.kcal) : p.kcalTotal != null ? String(p.kcalTotal) : "",
-      hr: p.hr != null ? String(p.hr) : "", swim,
+  const dayOf = day || todayISO();
+  // Flag repeats: one already in Cadence, or the same workout twice in this batch
+  function flagged(list) {
+    return list.map((it, i) => {
+      if (!it.f || it.err) return it;
+      const s = screenshotSession(shotParsed(it.f), hint);
+      const dupLogged = (existing || []).some(x => sameWorkout(x, s));
+      const dupBatch = list.slice(0, i).some(o => o.f && !o.err && sameWorkout(screenshotSession(shotParsed(o.f), hint), s));
+      const why = dupLogged ? "Already in Cadence" : dupBatch ? "Same workout as another screenshot" : null;
+      return it.why === undefined || it.autoWhy !== why
+        ? { ...it, why, autoWhy: why, include: why ? false : it.include !== false } : it;
     });
-    setErr(null); setPhase("review");
   }
-  async function read(file) {
-    if (!file) return;
-    setPrev(URL.createObjectURL(file)); setErr(null); setPhase("reading");
-    setStatus({ msg: cached ? "Reading the screenshot" : "Downloading the text reader (first time only, about 5 MB)", p: 0 });
+  function addParsed(list, p, preview) {
+    const it = { id: ++shotSeq, preview, include: true, open: false };
+    if (p.durSecs == null && p.kcal == null && p.km == null) {
+      return [...list, { ...it, f: shotForm({}, dayOf, hint), err: "Couldn't find workout figures in this one", include: false, open: true }];
+    }
+    return [...list, { ...it, f: shotForm(p, dayOf, hint) }];
+  }
+  async function readFiles(files) {
+    files = [...(files || [])].filter(Boolean);
+    if (!files.length || busy.current) return;
+    busy.current = true; setErr(null); setPhase("reading");
+    let list = items;
     try {
+      setStatus({ msg: cached ? "Reading" : "Downloading the text reader (first time only, about 5 MB)", p: 0, n: 1, of: files.length });
       const w = await ocrWorker(statusRef);
-      statusRef.current("Reading the screenshot", 0);
-      /* The screenshot as it is: greyscale or inverted copies lost the red
-         calorie figures on Fitness's dark screens; the reader's own
-         thresholding handles coloured text on black better */
-      const { data } = await w.recognize(file);
       setCached(true);
-      apply(parseWorkoutText(data.text, day || todayISO()));
+      for (let i = 0; i < files.length; i++) {
+        setStatus({ msg: "Reading", p: 0, n: i + 1, of: files.length });
+        const preview = URL.createObjectURL(files[i]);
+        try {
+          const { data } = await w.recognize(files[i]);   // as it is — see the note on ocrWorker
+          list = addParsed(list, parseWorkoutText(data.text, dayOf), preview);
+        } catch (e) {
+          list = [...list, { id: ++shotSeq, preview, f: shotForm({}, dayOf, hint), include: false, open: true,
+            err: "Couldn't read this one" }];
+        }
+      }
+      setItems(flagged(list)); setPhase("review");
     } catch (e) {
       setErr((navigator.onLine === false && !cached)
         ? "The text reader needs the internet the first time. Paste the text instead, or try again once you're online."
-        : "Couldn't read that screenshot (" + (e && e.message || "error") + "). Paste the text instead:");
+        : "Couldn't start the text reader (" + (e && e.message || "error") + "). Paste the text instead:");
       setPhase("paste");
-    }
+    } finally { busy.current = false; }
   }
-  const upd = (k, v) => setF(p => ({ ...p, [k]: v }));
-  const kindOf = t => {
-    const probe = screenshotSession({ title: t, date: "2000-01-01" }, hint);
-    return actCfg(probe).label;
-  };
+  function usePaste() {
+    const list = flagged(addParsed(items, parseWorkoutText(paste, dayOf), null));
+    setItems(list); setPaste(""); setErr(null); setPhase("review");
+  }
+  const updItem = (id, ch) => setItems(l => flagged(l.map(it => it.id === id ? { ...it, ...ch } : it)));
+  const updF = (id, k, v) => setItems(l => flagged(l.map(it => it.id === id
+    ? { ...it, f: { ...it.f, [k]: v, ...(k === "date" ? { otherDay: false, noDate: false } : {}) } } : it)));
+  const chosen = items.filter(it => it.include && shotReady(it.f));
+  const kindOf = t => actCfg(screenshotSession({ title: t, date: "2000-01-01" }, hint)).label;
+  const pick = () => fileRef.current && fileRef.current.click();
+  function saveAll() {
+    if (!chosen.length) return;
+    haptic([10, 30, 12]);
+    const base = Date.now();
+    onSave(chosen.map((it, i) => ({ ...screenshotSession(shotParsed(it.f), hint), id: base + i })));
+  }
 
   return (
-    <Sheet open={open} onClose={onClose} title="Add from a screenshot">
-      <input ref={fileRef} type="file" accept="image/*" style={{display:"none"}}
-        onChange={e => { const fl = e.target.files && e.target.files[0]; e.target.value = ""; read(fl); }} />
-      {preview && phase !== "pick" && (
-        <img src={preview} alt="Your screenshot" style={{display:"block",maxWidth:"100%",maxHeight:phase === "review" ? 150 : 240,
-          margin:"0 auto 14px",borderRadius:10,objectFit:"contain"}} />
-      )}
+    <Sheet open={open} onClose={onClose} title={items.length > 1 ? "Add " + items.length + " workouts" : "Add from a screenshot"}>
+      <input ref={fileRef} type="file" accept="image/*" multiple style={{display:"none"}}
+        onChange={e => { const fl = e.target.files ? [...e.target.files] : []; e.target.value = ""; readFiles(fl); }} />
 
       {phase === "pick" && (
         <div>
           <div style={{fontSize:13,color:C.inkMid,lineHeight:1.55,marginBottom:14}}>
-            Pick a screenshot of a workout's summary, from Apple Fitness, Strava or similar. The figures are read on
-            this phone and filled in for you to check.
+            Pick one or more screenshots of workout summaries, from Apple Fitness, Strava or similar. They can be from
+            different days. Each is read on this phone and filled in for you to check.
           </div>
-          <Btn label="Choose screenshot" primary full icon="plus" onClick={() => { haptic(8); fileRef.current && fileRef.current.click(); }} />
+          <Btn label="Choose screenshots" primary full icon="plus" onClick={() => { haptic(8); pick(); }} />
           {!cached && (
             <div style={{fontSize:11,color:C.inkMuted,lineHeight:1.5,marginTop:10,textAlign:"center"}}>
               The first time, the text reader downloads (about 5 MB). After that it works offline.
@@ -3709,10 +3755,12 @@ function ScreenshotLogSheet({ open, onClose, day, hint, onSave }) {
 
       {phase === "reading" && (
         <div role="status" aria-live="polite" style={{textAlign:"center",padding:"6px 0 10px"}}>
-          <div style={{fontSize:13,color:C.inkMid,marginBottom:10}}>{status.msg}…</div>
+          <div style={{fontSize:13,color:C.inkMid,marginBottom:10}}>
+            {status.msg}{status.of > 1 && status.msg === "Reading" ? " " + status.n + " of " + status.of : ""}…
+          </div>
           <div style={{height:6,borderRadius:3,background:C.surfaceAlt,overflow:"hidden"}}>
-            <div style={{height:"100%",width:Math.max(6, Math.round((status.p || 0) * 100)) + "%",
-              background:C.sage,transition:"width 0.3s"}} />
+            <div style={{height:"100%",background:C.sage,transition:"width 0.3s",
+              width:Math.max(6, Math.round(((status.n - 1) + (status.p || 0)) / Math.max(1, status.of) * 100)) + "%"}} />
           </div>
         </div>
       )}
@@ -3722,51 +3770,84 @@ function ScreenshotLogSheet({ open, onClose, day, hint, onSave }) {
           {err && <div style={{fontSize:12,color:C.terracotta,lineHeight:1.5,marginBottom:10}}>{err}</div>}
           <div style={{fontSize:12,color:C.inkSoft,lineHeight:1.55,marginBottom:8}}>
             In Photos, open the screenshot, press and hold on its text, tap <strong>Select All</strong> then
-            <strong> Copy</strong>, and paste it here.
+            <strong> Copy</strong>, and paste it here. One workout at a time.
           </div>
           <textarea value={paste} onChange={e => setPaste(e.target.value)} rows={6}
             placeholder={"Downhill Skiing\n23 December 2026, 10:45-11:45\nWorkout Time  Active Calories\n1:00:00  364CAL"}
             style={{width:"100%",boxSizing:"border-box",background:C.surfaceAlt,border:"1.5px solid " + C.line,
               borderRadius:12,padding:"10px 12px",fontSize:13,color:C.ink,fontFamily:FONT.ui,marginBottom:10}} />
           <div style={{display:"flex",gap:10}}>
-            <Btn label="Choose screenshot" onClick={() => fileRef.current && fileRef.current.click()} style={{flex:1}} />
-            <Btn label="Use this text" primary disabled={!paste.trim()} style={{flex:1}}
-              onClick={() => apply(parseWorkoutText(paste, day || todayISO()))} />
+            <Btn label={items.length ? "Back to list" : "Choose screenshots"} style={{flex:1}}
+              onClick={() => items.length ? setPhase("review") : pick()} />
+            <Btn label="Use this text" primary disabled={!paste.trim()} style={{flex:1}} onClick={usePaste} />
           </div>
         </div>
       )}
 
-      {phase === "review" && f && (() => {
-        const p = { title: f.title.trim(), date: f.date, start: f.start,
-          durSecs: f.dur ? durToSeconds(f.dur) : null,
-          km: +f.dist ? (f.swim ? +f.dist : distIn(+f.dist)) : null,
-          kcal: f.kcal !== "" ? +f.kcal : null, hr: f.hr !== "" ? +f.hr : null };
-        const ok = p.date && (p.durSecs || p.km);
-        return (
-          <div>
-            <Field label="Activity" value={f.title} onChange={v => upd("title", v)} placeholder="Downhill Skiing, Outdoor Run…" />
-            <div style={{fontSize:11,color:C.inkMuted,margin:"-8px 0 12px"}}>
-              Saved as <strong style={{color:C.inkMid}}>{kindOf(f.title)}</strong>
-            </div>
-            <Field label="Date" type="date" value={f.date} onChange={v => { upd("date", v); setFromShot(false); }} />
-            {fromShot && (
-              <div style={{fontSize:11,color:C.terracotta,margin:"-8px 0 12px"}}>
-                Date taken from the screenshot, not the day you tapped.
+      {phase === "review" && (
+        <div>
+          {items.map(it => {
+            const f = it.f, ready = shotReady(f);
+            const sum = [f.title || kindOf(f.title), f.date ? fmtDate(f.date) : null, f.dur || null,
+              f.dist ? f.dist + (f.swim ? "km" : DIST_UNIT) : null, f.kcal ? f.kcal + " kcal" : null].filter(Boolean).join(" \u00B7 ");
+            const note = it.err || it.why || (f.noDate ? "No date on the screenshot: using " + fmtDate(f.date)
+              : f.otherDay ? "Date from the screenshot" : null);
+            return (
+              <div key={it.id} style={{border:"1px solid " + (it.include && ready ? C.sageLight : C.line),borderRadius:13,
+                marginBottom:10,background:it.include && ready ? C.surface : C.surfaceAlt,overflow:"hidden"}}>
+                <div style={{display:"flex",alignItems:"center",gap:10,padding:"10px 12px"}}>
+                  <button aria-label={(it.include ? "Don't add " : "Add ") + (f.title || "this workout")}
+                    aria-pressed={it.include} disabled={!ready}
+                    onClick={() => { haptic(6); updItem(it.id, { include: !it.include }); }}
+                    style={{width:26,height:26,flexShrink:0,borderRadius:8,cursor:ready ? "pointer" : "default",
+                      border:"1.5px solid " + (it.include && ready ? C.sageDark : C.line),
+                      background:it.include && ready ? C.sageDark : "transparent",color:C.surface,
+                      fontSize:15,fontWeight:700,lineHeight:"22px",padding:0}}>
+                    {it.include && ready ? "\u2713" : ""}
+                  </button>
+                  {it.preview && <img src={it.preview} alt="" style={{width:34,height:52,objectFit:"cover",borderRadius:6,flexShrink:0}} />}
+                  <button onClick={() => updItem(it.id, { open: !it.open })} aria-expanded={it.open}
+                    style={{flex:1,minWidth:0,textAlign:"left",background:"none",border:"none",padding:0,cursor:"pointer",fontFamily:FONT.ui}}>
+                    <div style={{fontSize:13,fontWeight:600,color:C.ink,lineHeight:1.35}}>{sum}</div>
+                    {note && <div style={{fontSize:11,color:it.err || it.why ? C.terracotta : C.inkMuted,marginTop:2}}>{note}</div>}
+                  </button>
+                  <span aria-hidden="true" style={{color:C.inkMuted,fontSize:14,flexShrink:0}}>{it.open ? "\u2303" : "\u203A"}</span>
+                </div>
+                {it.open && (
+                  <div style={{padding:"4px 12px 2px",borderTop:"1px solid " + C.lineSoft}}>
+                    <div style={{height:10}} />
+                    <Field label="Activity" value={f.title} onChange={v => updF(it.id, "title", v)} placeholder="Downhill Skiing, Outdoor Run…" />
+                    <div style={{fontSize:11,color:C.inkMuted,margin:"-8px 0 12px"}}>
+                      Saved as <strong style={{color:C.inkMid}}>{kindOf(f.title)}</strong>
+                    </div>
+                    <Field label="Date" type="date" value={f.date} onChange={v => updF(it.id, "date", v)} />
+                    <Field label="Duration" value={f.dur} onChange={v => updF(it.id, "dur", v)} placeholder="1:00:00" />
+                    <Field label="Distance" type="number" value={f.dist} onChange={v => updF(it.id, "dist", v)}
+                      placeholder="optional" unit={f.swim ? "km" : DIST_UNIT} />
+                    <Field label="Active calories" type="number" value={f.kcal} onChange={v => updF(it.id, "kcal", v)} unit="kcal" />
+                    <Field label="Avg heart rate" type="number" value={f.hr} onChange={v => updF(it.id, "hr", v)} unit="bpm" placeholder="optional" />
+                    <button onClick={() => setItems(l => flagged(l.filter(x => x.id !== it.id)))}
+                      style={{display:"block",margin:"0 0 12px auto",background:"none",border:"none",color:C.terracotta,
+                        fontFamily:FONT.ui,fontSize:12,fontWeight:600,cursor:"pointer"}}>
+                      Remove from list
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-            <Field label="Duration" value={f.dur} onChange={v => upd("dur", v)} placeholder="1:00:00" />
-            <Field label="Distance" type="number" value={f.dist} onChange={v => upd("dist", v)}
-              placeholder="optional" unit={f.swim ? "km" : DIST_UNIT} />
-            <Field label="Active calories" type="number" value={f.kcal} onChange={v => upd("kcal", v)} unit="kcal" />
-            <Field label="Avg heart rate" type="number" value={f.hr} onChange={v => upd("hr", v)} unit="bpm" placeholder="optional" />
-            <div style={{display:"flex",gap:10,marginTop:4}}>
-              <Btn label="Another" onClick={() => fileRef.current && fileRef.current.click()} style={{flex:1}} />
-              <Btn label="Save" primary icon="check" disabled={!ok} style={{flex:2}}
-                onClick={() => { haptic([10, 30, 12]); onSave(screenshotSession(p, hint)); }} />
-            </div>
+            );
+          })}
+          <div style={{display:"flex",gap:14,justifyContent:"center",margin:"4px 0 14px"}}>
+            <button onClick={pick} style={{background:"none",border:"none",color:C.sageDark,fontFamily:FONT.ui,fontSize:12,fontWeight:600,cursor:"pointer"}}>
+              + Add more screenshots
+            </button>
+            <button onClick={() => setPhase("paste")} style={{background:"none",border:"none",color:C.sageDark,fontFamily:FONT.ui,fontSize:12,fontWeight:600,cursor:"pointer"}}>
+              Paste text
+            </button>
           </div>
-        );
-      })()}
+          <Btn label={chosen.length > 1 ? "Save " + chosen.length + " workouts" : chosen.length ? "Save workout" : "Nothing to save"}
+            primary full icon="check" disabled={!chosen.length} onClick={saveAll} />
+        </div>
+      )}
     </Sheet>
   );
 }
@@ -5544,7 +5625,7 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
           <span aria-hidden="true" style={{fontSize:17}}>{"\uD83D\uDCF7"}</span>
           <div style={{textAlign:"left"}}>
             <div style={{fontSize:13,fontWeight:700,color:C.sageDark}}>Add from a screenshot</div>
-            <div style={{fontSize:11,color:C.inkMuted}}>Apple Fitness, Strava or similar — read and filled in for you</div>
+            <div style={{fontSize:11,color:C.inkMuted}}>One or several, any days — Apple Fitness, Strava or similar</div>
           </div>
         </button>
         {!big && (
@@ -5730,8 +5811,8 @@ function HomeScreen({ sessions, onAddSession, onDeleteSession, onEditSession, on
         <LogStatsForm />
       </Sheet>
       <ScreenshotLogSheet open={!!scan} onClose={() => setScan(null)} day={sel || todayISO()}
-        hint={scan && scan.hint}
-        onSave={s => { onAddSession(s); setScan(null); setModal(null); }} />
+        hint={scan && scan.hint} existing={sessions}
+        onSave={list => { list.forEach(s => onAddSession(s)); setScan(null); setModal(null); }} />
       <WorkoutBuilderSheet open={showUpload} onClose={() => setShowUpload(false)} onSaveWorkout={onAddWorkout} />
       <LiveBuilderSheet open={showLive} onClose={() => setShowLive(false)} onSaveWorkout={onAddWorkout} />
       <HiitBuilderSheet open={showHiit} onClose={() => setShowHiit(false)}
