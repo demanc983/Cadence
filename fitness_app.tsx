@@ -1086,7 +1086,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.23.0";
+const APP_VERSION = "v4.23.1";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -3387,6 +3387,8 @@ const OCR_LABELS = [
   ["cadence",  /\bav(?:g|erage)\.? cadence\b/i],
   ["speed",    /\bav(?:g|erage)\.? speed\b/i],
 ];
+// Words that make a line a workout's name rather than a place or a heading
+const OCR_SPORT = /\b(run|running|walk|walking|hike|hiking|cycl\w*|ride|bike|swim\w*|ski\w*|snowboard\w*|row\w*|yoga|pilates|strength|training|hiit|interval\w*|core|cooldown|dance|elliptical|stair\w*|climb\w*|skat\w*|surf\w*|paddl\w*|kayak\w*|tennis|golf|squash|badminton|padel|football|soccer|basketball|rugby|cricket|hockey|boxing|kickboxing|martial|barre|tai chi|flexibility|cardio|workout|activity)\b/i;
 // One value as it appears on screen: a clock time, or a number with a unit
 const OCR_VALUE = /(\d{1,2}:\d{2}:\d{2}|\d{1,3}:\d{2}(?!\d)|\d{1,2}'\d{1,2}"?(?:\s*\/\s*(?:km|mi))?|\d[\d,]*(?:\.\d+)?\s*(?:kcal|cal|bpm|km\/h|kph|mph|km|mi|spm|ft|m|w)?)(?![a-z])/gi;
 
@@ -3502,18 +3504,31 @@ function parseWorkoutText(text, today) {
     else if (out.rangeSecs) out.durSecs = out.rangeSecs;
   }
 
-  // The workout's name: the first plain line above the date (or above the first label)
+  /* The workout's name: the plain line nearest above the date (or the first
+     label), preferring one that names a sport. Fitness shows the place above
+     the name ("Farnham, England" / "Outdoor Walk"), so lines with a comma and
+     anything further up only count when nothing better is found (#v4.23.1). */
   const firstLabel = lines.findIndex(l => OCR_LABELS.some(([, re]) => re.test(l)));
   const stop = dateLine >= 0 ? dateLine : firstLabel >= 0 ? firstLabel : lines.length;
-  for (let i = 0; i < stop; i++) {
-    const l = lines[i].replace(/[^A-Za-z +&'-]/g, "").replace(/\s+/g, " ").trim();
-    if (l.length < 3 || !/[a-z]{2}/.test(l) || OCR_NOT_TITLE.test(l)) continue;
+  const cands = [];
+  for (let i = stop - 1; i >= 0; i--) {
     if (/^\d/.test(lines[i]) || /\d\s*(km|mi)\b/i.test(lines[i])) continue;
-    if (l.split(" ").length > 5) continue;
-    out.title = l.replace(/\b([a-z])/g, (m, c, at) => (at === 0 || l[at - 1] === " ") ? c.toUpperCase() : c);
-    break;
+    const l = lines[i].replace(/[^A-Za-z +&'-]/g, "").replace(/\s+/g, " ").trim();
+    if (l.length < 3 || !/[a-z]{2}/.test(l) || OCR_NOT_TITLE.test(l) || l.split(" ").length > 5) continue;
+    cands.push({ l, comma: lines[i].includes(","), sport: OCR_SPORT.test(l) });
   }
+  const best = cands.find(c => c.sport) || cands.find(c => !c.comma) || cands[0];
+  if (best) out.title = best.l.replace(/\b([a-z])/g, (m, c, at) => (at === 0 || best.l[at - 1] === " ") ? c.toUpperCase() : c);
   delete out.rangeSecs;
+  return out;
+}
+
+// Fill the gaps in one reading of a screenshot from a second one
+function mergeParsed(a, b) {
+  const out = { ...a };
+  Object.keys(b).forEach(k => { if (out[k] == null && b[k] != null) out[k] = b[k]; });
+  if (out.kcal != null && out.kcal < 20 && b.kcal >= 20) out.kcal = b.kcal;      // "392" misread as "2"
+  if (a.title && !OCR_SPORT.test(a.title) && b.title && OCR_SPORT.test(b.title)) out.title = b.title;
   return out;
 }
 
@@ -3696,8 +3711,16 @@ function ScreenshotLogSheet({ open, onClose, day, hint, onSave, existing }) {
         setStatus({ msg: "Reading", p: 0, n: i + 1, of: files.length });
         const preview = URL.createObjectURL(files[i]);
         try {
+          // Tesseract.js reads as one block by default; if a figure is missing,
+          // a second read with automatic layout often finds it (#v4.23.1)
+          await w.setParameters({ tessedit_pageseg_mode: "6" });
           const { data } = await w.recognize(files[i]);   // as it is — see the note on ocrWorker
-          list = addParsed(list, parseWorkoutText(data.text, dayOf), preview);
+          let p = parseWorkoutText(data.text, dayOf);
+          if ([p.durSecs, p.kcal, p.hr, p.km].some(v => v == null)) {
+            await w.setParameters({ tessedit_pageseg_mode: "3" });
+            p = mergeParsed(p, parseWorkoutText((await w.recognize(files[i])).data.text, dayOf));
+          }
+          list = addParsed(list, p, preview);
         } catch (e) {
           list = [...list, { id: ++shotSeq, preview, f: shotForm({}, dayOf, hint), include: false, open: true,
             err: "Couldn't read this one" }];

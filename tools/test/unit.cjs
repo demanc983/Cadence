@@ -35,11 +35,14 @@ eq("parsed lift", [secs[1].exercises[0].sets, secs[1].exercises[0].reps, +secs[1
 L.setDistUnit("mi"); eq("miles in", +L.distIn("1"), 1.61); L.setDistUnit("km");
 eq("km in", +L.distIn("5"), 5);
 
-// Goals streak: three full weeks then a missed one, judged against a 2-run goal
+// Goals streak: the three weeks before this one each hit a 2-run goal, the one before that
+// had a single run, and this (open) week has one so far — relative to today, so it never dates
 const goals = { ...L.getGoals({}), strength: 0, runs: 2, walks: 0, mobility: 0, other: 0 };
 const S = []; let id = 1;
-["2026-11-30", "2026-12-02", "2026-12-07", "2026-12-09", "2026-12-14", "2026-12-16", "2026-12-21"].forEach(d =>
-  S.push({ id: id++, date: d, type: "run", label: "5.00km run", distance: 5, duration: "25:00" }));
+const mon0 = new Date(L.weekStartISO(L.todayISO()) + "T12:00:00");
+const dayISO = n => { const x = new Date(mon0); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
+[-28, -21, -19, -14, -12, -7, -5, 0].forEach(n =>
+  S.push({ id: id++, date: dayISO(n), type: "run", label: "5.00km run", distance: 5, duration: "25:00" }));
 const st = L.goalStreak(S, goals);
 eq("streak", st.cur, 3);
 
@@ -137,6 +140,16 @@ eq("sec suffix moved", [ex[2].name, ex[2].reps], ["Side Plank", "20 sec"]);
     "0:47:12 412CAL\nTotal Calories Avg Heart Rate\n468CAL 138BPM\nDistance\n\n18.40KM\n";
   const o = L.parseWorkoutText(ocr, "2026-12-23"), os = L.screenshotSession(o);
   eq("ocr page: session", [os.label, os.date, os.duration, os.calories, os.avgHR], ["18.40km cycle", "2026-11-04", "47:12", 412, 138]);
+  // Fitness puts the place above the name: the name must win (made-up figures)
+  const place = "18:13 9 al\n@ Kendal, England\nOutdoor Walk\n3.40KM\n2 January 2026, 09:10-09:52\nOApple Watch\n" +
+    "Workout Details >\nWorkout Time Elapsed Time\n41:05 41:30\nDistance Active Calories\n3.40KM 210CAL\n" +
+    "Total Calories Elevation Gain\n281CAL 14M\nAvg Pace Avg Heart Rate\n12'05\"/KM 98BPM";
+  const pl = L.parseWorkoutText(place, "2026-12-28"), ps = L.screenshotSession(pl);
+  eq("place line skipped", [pl.title, ps.type, ps.label, ps.duration, ps.calories, ps.avgHR], ["Outdoor Walk", "run", "3.40km walk", "41:05", 210, 98]);
+  eq("place only: still used", L.parseWorkoutText("Kendal, England\n2 January 2026\nWorkout Time\n20:00", "2026-12-28").title, "Kendal England");
+  // A second reading fills gaps and replaces a misread calorie figure
+  eq("merge readings", L.mergeParsed({ title: "Farnham England", km: null, kcal: 2, hr: 154 }, { title: "Outdoor Run", km: 5.08, kcal: 392, hr: 150 }),
+     { title: "Outdoor Run", km: 5.08, kcal: 392, hr: 154 });
   eq("strength label", L.screenshotSession({ title: "Traditional Strength Training", date: "2026-12-01", durSecs: 2400 }).label,
      "Traditional Strength workout");
 }
