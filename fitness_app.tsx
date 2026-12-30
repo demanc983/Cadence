@@ -434,6 +434,25 @@ const WORKOUTS = {
         {name:"Box Breathing",sets:1,reps:"90 sec",weight:null},
       ]},
     ]},
+  /* ── Daily knee and lower-back routine (#v4.24.0): loosen the hips and back,
+     then strengthen the outer hip. For the outside-knee soreness that follows
+     running on tired hips. ── */
+  kneereset:{id:"kneereset",label:"Knee & Back Reset",emoji:"🧘",tag:"Mobility",group:"mobility",hue:"#B86B4E",
+    sections:[
+      {title:"Loosen",rounds:"1 round",type:"mobility",collapsed:false,exercises:[
+        {name:"Cat-Cow",sets:1,reps:"10 reps",weight:null},
+        {name:"Lying Knee Rolls",sets:1,reps:"10 / side",weight:null},
+        {name:"Knees-to-Chest Hold",sets:2,reps:"30 sec",weight:null},
+        {name:"Hip Flexor Stretch",sets:2,reps:"30 sec / side",weight:null},
+      ]},
+      {title:"Hip Strength",rounds:"2 rounds",type:"core",collapsed:false,exercises:[
+        {name:"Glute Bridges",sets:2,reps:"12 reps",weight:null},
+        {name:"Clamshell",sets:2,reps:"12 / side",weight:null},
+        {name:"Side-Lying Leg Raise",sets:2,reps:"12 / side",weight:null},
+        {name:"Side Plank",sets:2,reps:"30 sec / side",weight:null},
+        {name:"Slow Step-Downs",sets:2,reps:"8 / side",weight:null},
+      ]},
+    ]},
 
   /* ── Superset strength workouts (~35 min). Within each pair the first move
      has a short rest (move straight to the second), the second a longer rest
@@ -1086,7 +1105,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.23.1";
+const APP_VERSION = "v4.24.0";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that

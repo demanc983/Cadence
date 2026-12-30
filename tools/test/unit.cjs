@@ -21,6 +21,15 @@ eq("\"sec\" in the name moves to the target", L.fixTarget("Plank sec", "30", "st
 eq("carry becomes timed", L.fixTarget("Single Farmer Carry", "walk", "strength").reps, "30 sec / side");
 eq("bird dog holds", L.exKind(L.fixTarget("Bird Dog", "8", "strength").reps).kind, "repsHold");
 
+// Knee & Back Reset (v4.24.0): in the Mobility folder, holds timed per side
+const kr = L.WORKOUTS.kneereset, krEx = kr.sections.flatMap(x => x.exercises);
+eq("kneereset folder", kr.group, "mobility");
+eq("kneereset size", [kr.sections.length, krEx.length], [2, 9]);
+eq("kneereset kinds", krEx.map(e => L.exKind(e.reps).kind),
+  ["reps", "reps", "time", "time", "reps", "reps", "reps", "time", "reps"]);
+eq("kneereset per-side holds", krEx.filter(e => L.exKind(e.reps).each === "side").map(e => e.name),
+  ["Hip Flexor Stretch", "Side Plank"]);
+
 // Names
 eq("DB = Dumbbell", L.normExercise("Dumbbell Row"), L.normExercise("DB Row"));
 eq("plural", L.normExercise("Push-ups"), L.normExercise("Push-Up"));
