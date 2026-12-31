@@ -877,12 +877,23 @@ const OTHER_SPORT = new RegExp([
   "handball", "water polo", "wrestl", "other workout",
 ].join("|"), "i");
 
+/* Workouts in the Mobility & Core folder count as mobility, not strength
+   (#v4.24.1). Before, only the one with id "core" did, so a new mobility
+   routine such as Knee & Back Reset showed and counted as a strength session.
+   The App refreshes this from every workout, custom ones included. */
+let MOBILITY_WK = new Set(["core"]);
+function setMobilityWorkouts(all) {
+  const ids = Object.values(all || {}).filter(w => w && w.group === "mobility").map(w => w.id);
+  MOBILITY_WK = new Set(["core", ...ids]);
+}
+const isMobilityWorkout = s => s.type === "workout" && MOBILITY_WK.has(s.workoutId);
+
 function actCfg(s) {
   // Maps a session to its activity colour/label — identical to calendar dots
   const label = (s.label || "").toLowerCase();
   if (s.hiit || s.mode === "emom" || s.mode === "amrap" || s.mode === "tabata") return ACT.hiit;
   if (s.type === "other") return ACT.other;              // logged by hand (#v4.8.4)
-  const isCore = (s.type === "workout" && s.workoutId === "core") ||
+  const isCore = isMobilityWorkout(s) ||
     (s.type === "strength" && /core|yoga|mobility|pilates|stretch|flexibility|cooldown/.test(label));
   if (isCore) return ACT.core;
   if (OTHER_SPORT.test(label)) return ACT.other;          // #v4.8.2
@@ -1105,7 +1116,7 @@ function usePersist(key, init) {
    bump SCHEMA_VERSION and add an entry to MIGRATIONS.
 ============================================================ */
 // App version, shown in Settings → About.
-const APP_VERSION = "v4.24.0";
+const APP_VERSION = "v4.24.1";
 
 // Detects tablet vs phone and tracks orientation so the layout can adapt.
 // iPadOS 13+ reports itself as "Macintosh" with touch support, so we sniff that
@@ -5464,7 +5475,7 @@ function getGoals(profile) {
 /* What each Home ring counts, for any list of sessions (#v4.14.0). Home's
    rings and the Stats streak both use this, so they can never disagree. */
 const isCoreSession = s =>
-  (s.type === "workout" && s.workoutId === "core") ||
+  isMobilityWorkout(s) ||
   (s.type === "strength" && /core|yoga|mobility|pilates|stretch/i.test(s.label || ""));
 function goalCounts(list) {
   const RING_ACTS = [ACT.strength, ACT.run, ACT.walk, ACT.core];
@@ -11896,6 +11907,7 @@ export default function App() {
   // Apply theme synchronously before paint so colours are correct on first render
   applyTheme(isDark, scheme);
   setDistUnit(profile.distUnit);      // km | mi (#v4.11.0)
+  setMobilityWorkouts(ALLWK);         // Mobility & Core folder → mobility (#v4.24.1)
   useEffect(() => { recordGoals(getGoals(profile)); },
     [JSON.stringify(getGoals(profile))]);                               // (#v4.15.0)
   useEffect(() => { applyTheme(isDark, scheme); forceRender(n => n + 1); }, [isDark, scheme]);

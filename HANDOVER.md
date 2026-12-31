@@ -29,7 +29,7 @@ Read this before changing anything. The owner (Christopher) edits and tests
   GitHub Pages deploys `main` on push.
 
 ## How to ship a change
-1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.24.0**).
+1. Edit `fitness_app.tsx`; bump `APP_VERSION` (currently **v4.24.1**).
 2. Type-check it (e.g. `tsc --noEmit --jsx react-jsx --allowJs` with React types;
    errors like TS2304 "cannot find name" or syntax errors TS1xxx must be zero).
 3. Check no React hook (`useState`/`useEffect`/`useRef`/`usePersist`) runs after
@@ -157,6 +157,12 @@ Read this before changing anything. The owner (Christopher) edits and tests
 - **Knee & Back Reset (v4.24.0):** built-in `kneereset` in Mobility & Core, a
   12-minute daily routine (loosen, then outer-hip strength) the owner asked for
   after ski-week knee soreness. Plain data in `WORKOUTS`; no migration.
+- **Mobility workouts (v4.24.1):** any workout in the Mobility & Core folder
+  (group "mobility", built-in or custom) counts as mobility — calendar icon,
+  Mobility ring, stats — via `MOBILITY_WK` / `isMobilityWorkout()`, which the
+  App refreshes from ALLWK each render (`setMobilityWorkouts`). Before, only
+  workout id "core" did, so Knee & Back Reset showed as a second strength
+  session.
 - **Screenshot fixes (v4.23.1):** Fitness shows the place ("Farnham, England")
   above the workout name; the name is now the nearest plain line above the
   date, preferring one with a sport word (`OCR_SPORT`), lines with a comma

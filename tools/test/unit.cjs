@@ -81,6 +81,18 @@ const ex = JSON.parse(store.logit_v1_custom_wk).custom_t.sections[0].exercises;
 eq("names tidied", ex[0].name, "DB Row");
 eq("sec suffix moved", [ex[2].name, ex[2].reps], ["Side Plank", "20 sec"]);
 
+// Mobility & Core folder workouts count as mobility, not strength (Knee & Back Reset)
+{
+  const wks = { ...L.WORKOUTS, custom_m: { id: "custom_m", label: "My Stretch", group: "mobility", sections: [] } };
+  L.setMobilityWorkouts(wks);
+  const knee = { type: "workout", workoutId: "kneereset", label: "Knee & Back Reset", date: "2026-12-31" };
+  const upper = { type: "workout", workoutId: "upper", label: "Upper Body", date: "2026-12-31" };
+  const mine = { type: "workout", workoutId: "custom_m", label: "My Stretch", date: "2026-12-31" };
+  eq("knee reset is mobility", [L.actCfg(knee) === L.ACT.core, L.actCfg(upper) === L.ACT.strength, L.actCfg(mine) === L.ACT.core], [true, true, true]);
+  const c = L.goalCounts([knee, upper, mine]);
+  eq("rings: 1 strength, 2 mobility", [c.strength, c.mobility], [1, 2]);
+}
+
 // Weekly targets: a change this week keeps earlier weeks' targets; migration 11 restores them
 {
   const usual = { strength: 3, runs: 2, walks: 3, mobility: 0, other: 0 }, ski = { strength: 0, runs: 0, walks: 0, mobility: 0, other: 5 };
